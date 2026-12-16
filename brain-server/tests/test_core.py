@@ -262,3 +262,77 @@ def test_stt_and_bridge_endpoints(isolated_client):
     bridge_resp = client.get("/api/bridge/status")
     assert bridge_resp.status_code == 200
     assert bridge_resp.json()["connected"] is False
+
+
+def test_end_to_end_bridge_whatsapp_read_and_approved_send(isolated_client):
+    """End-to-end brain-server <-> /ws/bridge flow: read works directly; send requires APPROVED."""
+    client, db_file = isolated_client
+
+    with client.websocket_connect("/ws/bridge") as bridge_ws:
+        bridge_hello = bridge_ws.receive_json()
+        assert bridge_hello["type"] == "bridge_connected"
+
+        status_resp = client.get("/api/bridge/status")
+        assert status_resp.json()["connected"] is True
+
+        with client.websocket_connect("/ws") as user_ws:
+            _ = user_ws.receive_json()
+
+            # 1. Safe WhatsApp Read -> dispatches whatsapp_read directly over /ws/bridge
+            user_ws.send_json({
+                "type": "message",
+                "text": "WhatsApp par koi naya message aaya hai kya?",
+            })
+            cmd_read = bridge_ws.receive_json()
+            assert cmd_read["type"] == "execute"
+            assert cmd_read["command"] == "whatsapp_read"
+            bridge_ws.send_json({
+                "type": "action_result",
+                "request_id": cmd_read["request_id"],
+                "ok": True,
+                "blocked": False,
+                "data": {
+                    "chats": [
+                        {"contact": "Aman", "last_message": "Bhai aaj meeting kitne baje hai?"}
+                    ]
+                },
+            })
+            read_reply = user_ws.receive_json()
+            assert read_reply["requires_approval"] is False
+            assert "Aman" in read_reply["text"]
+
+            # 2. WhatsApp Reply -> creates PENDING approval, does NOT dispatch yet
+            user_ws.send_json({
+                "type": "message",
+                "text": "Aman ko reply kar do ki main 15 minute mein call karta hoon",
+            })
+            approval_prompt = user_ws.receive_json()
+            assert approval_prompt["requires_approval"] is True
+            assert approval_prompt["status"] == "PENDING"
+            action_id = approval_prompt["action_id"]
+
+            # 3. Approve -> transitions PENDING -> APPROVED and dispatches whatsapp_send
+            user_ws.send_json({"type": "message", "text": "haan bhej do"})
+            cmd_send = bridge_ws.receive_json()
+            assert cmd_send["type"] == "execute"
+            assert cmd_send["command"] == "whatsapp_send"
+            assert cmd_send["approval_verified"] is True
+            assert cmd_send["approval_token"] == action_id
+            assert cmd_send["params"]["contact_name"] == "Aman"
+            assert "15 minute" in cmd_send["params"]["text"]
+
+            bridge_ws.send_json({
+                "type": "action_result",
+                "request_id": cmd_send["request_id"],
+                "ok": True,
+                "blocked": False,
+                "data": {"sent": True, "contact": "Aman"},
+            })
+            final_reply = user_ws.receive_json()
+            assert final_reply["status"] == "APPROVED"
+            assert final_reply["executed"] is True
+            assert "executed" in final_reply["text"].lower()
+
+            record = asyncio.run(get_pending_approval(db_file, action_id))
+            assert record is not None
+            assert record.status == ApprovalStatus.APPROVED

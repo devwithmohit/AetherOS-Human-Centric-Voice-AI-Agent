@@ -55,3 +55,27 @@ cd desktop-client
 pnpm install
 pnpm dev
 ```
+
+---
+
+## Running on Windows Host (`windows-bridge/`)
+
+On Windows 11 with WSL2 (or native Windows), `windows-bridge/` connects outbound to `brain-server` at `ws://127.0.0.1:8000/ws/bridge` for safe Windows UIAutomation and persistent WhatsApp Web automation:
+
+1. **Start `brain-server`** (in WSL2 or Windows):
+   ```bash
+   cd brain-server && source .venv/bin/activate
+   uvicorn app.main:app --host 127.0.0.1 --port 8000
+   ```
+2. **Start `windows-bridge`** on the Windows host (PowerShell):
+   ```powershell
+   cd windows-bridge
+   .\start-windows.ps1
+   ```
+   - On first run, `start-windows.ps1` creates `windows-bridge\.venv` with `uv`, installs `uiautomation`, `pywinauto`, and Playwright Chromium, and launches the bridge.
+   - Scan the WhatsApp Web QR code once; your session is persisted in `windows-bridge\.whatsapp-session\`.
+3. **Start `desktop-client`**:
+   ```bash
+   cd desktop-client
+   pnpm install && pnpm dev
+   ```

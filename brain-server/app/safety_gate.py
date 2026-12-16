@@ -34,6 +34,7 @@ class Decision(str, Enum):
 # Extracted from safety-validator/config/policies.yaml
 LOW_RISK_TOOLS: frozenset[str] = frozenset({
     "GENERAL_CHAT",
+    "WHATSAPP_READ",
     "GET_WEATHER",
     "GET_TIME",
     "GET_DATE",

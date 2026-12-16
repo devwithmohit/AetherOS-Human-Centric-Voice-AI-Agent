@@ -28,6 +28,8 @@ __pycache__/
 .Python
 .venv/
 brain-server/.venv/
+windows-bridge/.venv/
+.whatsapp-session/
 venv/
 env/
 ENV/
