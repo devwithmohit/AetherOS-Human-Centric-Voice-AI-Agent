@@ -1,12 +1,15 @@
 """Windows Accessibility & Playwright Bridge WebSocket and command dispatcher."""
 
 import asyncio
+import contextlib
 from typing import Any
 import uuid
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 router = APIRouter(tags=["bridge"])
+
+BRIDGE_HEARTBEAT_INTERVAL_SECONDS = 10.0
 
 
 class BridgeManager:
@@ -98,15 +101,29 @@ async def bridge_websocket(websocket: WebSocket) -> None:
     """WebSocket channel for the native Windows Accessibility & Playwright bridge."""
     await bridge_manager.connect(websocket)
     await websocket.send_json({"type": "bridge_connected", "status": "ready"})
+
+    async def _heartbeat_loop() -> None:
+        while True:
+            await asyncio.sleep(BRIDGE_HEARTBEAT_INTERVAL_SECONDS)
+            await websocket.send_json({"type": "ping"})
+
+    heartbeat_task = asyncio.create_task(_heartbeat_loop())
     try:
         while True:
             data = await websocket.receive_json()
             msg_type = data.get("type")
             if msg_type == "ping":
                 await websocket.send_json({"type": "pong"})
+            elif msg_type == "pong":
+                continue
             elif msg_type == "action_result":
                 bridge_manager.resolve_result(data)
             else:
                 await websocket.send_json({"type": "ack", "received_type": msg_type})
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
+        heartbeat_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat_task
         bridge_manager.disconnect(websocket)

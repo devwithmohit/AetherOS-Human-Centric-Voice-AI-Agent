@@ -219,7 +219,7 @@ function setupApiProxyHandlers() {
       const parts: Buffer[] = [];
 
       // Add file part
-      parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="audio"; filename="${filename}"\r\nContent-Type: application/octet-stream\r\n\r\n`));
+      parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: application/octet-stream\r\n\r\n`));
       parts.push(Buffer.from(fileBuffer));
       parts.push(Buffer.from('\r\n'));
 

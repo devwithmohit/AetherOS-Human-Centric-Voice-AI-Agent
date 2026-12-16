@@ -1,4 +1,4 @@
-"""Async SQLite database initialization and health checks using aiosqlite."""
+"""Async SQLite database initialization, safe migrations, and health checks."""
 
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
@@ -25,14 +25,33 @@ async def get_connection(db_path: str) -> AsyncIterator[aiosqlite.Connection]:
         await conn.close()
 
 
+async def _ensure_pending_approvals_columns(conn: aiosqlite.Connection) -> None:
+    """Safely migrate existing local SQLite databases missing newer columns."""
+    async with conn.execute("PRAGMA table_info(pending_approvals);") as cursor:
+        rows = await cursor.fetchall()
+    existing_cols = {row["name"] for row in rows}
+
+    migrations: tuple[tuple[str, str], ...] = (
+        ("session_id", "TEXT NOT NULL DEFAULT ''"),
+        ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+        ("risk_level", "TEXT NOT NULL DEFAULT 'high'"),
+    )
+    for col_name, col_def in migrations:
+        if col_name not in existing_cols:
+            await conn.execute(
+                f"ALTER TABLE pending_approvals ADD COLUMN {col_name} {col_def};"
+            )
+
+
 async def init_db(db_path: str) -> None:
-    """Create required SQLite tables if they do not already exist."""
+    """Create required SQLite tables and apply safe column migrations if needed."""
     async with get_connection(db_path) as conn:
         await conn.execute("PRAGMA journal_mode = WAL;")
         await conn.execute(SESSIONS_TABLE_SQL)
         await conn.execute(CHAT_MESSAGES_TABLE_SQL)
         await conn.execute(PENDING_APPROVALS_TABLE_SQL)
         await conn.execute(PENDING_CLARIFICATIONS_TABLE_SQL)
+        await _ensure_pending_approvals_columns(conn)
         await conn.commit()
 
 

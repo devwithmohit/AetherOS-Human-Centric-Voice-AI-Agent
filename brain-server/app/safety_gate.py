@@ -237,10 +237,16 @@ class SafetyGate:
         db_path: str,
         action_id: str,
         approve: bool,
+        session_id: str | None = None,
     ) -> PendingApprovalRecord:
         """Transition a PENDING approval to APPROVED or REJECTED."""
         target_status = ApprovalStatus.APPROVED if approve else ApprovalStatus.REJECTED
-        return await update_approval_status(db_path, action_id, target_status)
+        return await update_approval_status(
+            db_path,
+            action_id,
+            target_status,
+            session_id=session_id,
+        )
 
     async def verify_approved(self, db_path: str, action_id: str) -> bool:
         """Return True only if action_id exists and is in APPROVED state."""

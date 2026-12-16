@@ -15,7 +15,7 @@ class Settings(BaseSettings):
 
     APP_NAME: str = "AetherOS Brain Server"
     APP_VERSION: str = "2.0.0"
-    HOST: str = "127.0.0.1"
+    HOST: str = "0.0.0.0"
     PORT: int = 8000
     SQLITE_DB_PATH: str = "brain_server.db"
     GEMINI_API_KEY: str = ""

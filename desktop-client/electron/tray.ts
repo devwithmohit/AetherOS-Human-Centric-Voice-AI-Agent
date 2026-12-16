@@ -1,16 +1,25 @@
 import { Tray, Menu, nativeImage, BrowserWindow } from 'electron';
+import * as fs from 'fs';
 import * as path from 'path';
 
 let tray: Tray | null = null;
 
+function loadSafeIcon(filename: string) {
+  const candidates = [
+    path.join(__dirname, `../../public/assets/icons/${filename}`),
+    path.join(__dirname, `../renderer/assets/icons/${filename}`),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      const img = nativeImage.createFromPath(candidate);
+      if (!img.isEmpty()) return img;
+    }
+  }
+  return nativeImage.createEmpty();
+}
+
 export function setupTray(mainWindow: BrowserWindow) {
-  // Create a simple icon (you'll want to replace this with actual icons)
-  const icon = nativeImage.createEmpty();
-
-  // TODO: Use actual tray icons from public/assets/icons/
-  // const iconPath = path.join(__dirname, '../../public/assets/icons/tray-icon.png');
-  // const icon = nativeImage.createFromPath(iconPath);
-
+  const icon = loadSafeIcon('tray-icon.png');
   tray = new Tray(icon);
 
   const contextMenu = Menu.buildFromTemplate([
@@ -46,7 +55,6 @@ export function setupTray(mainWindow: BrowserWindow) {
   tray.setToolTip('Aether AI Assistant');
   tray.setContextMenu(contextMenu);
 
-  // Show window on tray icon click
   tray.on('click', () => {
     mainWindow.show();
   });
@@ -54,11 +62,10 @@ export function setupTray(mainWindow: BrowserWindow) {
   return tray;
 }
 
-export function updateTrayIcon(status: 'idle' | 'listening' | 'speaking') {
+export function updateTrayIcon(_status: 'idle' | 'listening' | 'speaking') {
   if (!tray) return;
-
-  // TODO: Update tray icon based on status
-  // const iconPath = path.join(__dirname, `../../public/assets/icons/tray-${status}.png`);
-  // const icon = nativeImage.createFromPath(iconPath);
-  // tray.setImage(icon);
+  const icon = loadSafeIcon('tray-icon.png');
+  if (!icon.isEmpty()) {
+    tray.setImage(icon);
+  }
 }

@@ -89,7 +89,7 @@ class ApiClient {
       // Browser fallback
       const baseURL = this.getBaseURL();
       const formData = new FormData();
-      formData.append('audio', file, filename);
+      formData.append('file', file, filename);
       if (additionalFields) {
         for (const [key, value] of Object.entries(additionalFields)) {
           formData.append(key, value);
@@ -134,13 +134,26 @@ class ApiClient {
   }
 
   // ============================================
-  // Text-to-Speech (uses legacy route)
+  // Text-to-Speech (reads binary audio/mpeg stream into Object URL)
   // ============================================
   async synthesizeSpeech(text: string, voice?: string): Promise<{ audioUrl: string }> {
-    return this.request('POST', '/api/tts/synthesize', {
-      text,
-      voice: voice || useAppStore.getState().settings.voice,
+    const baseURL = this.getBaseURL();
+    const response = await fetch(`${baseURL}/api/tts/synthesize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text,
+        voice: voice || useAppStore.getState().settings.ttsVoice,
+        format: 'mp3',
+      }),
     });
+
+    if (!response.ok) {
+      throw new Error(`TTS synthesis failed with status ${response.status}`);
+    }
+
+    const blob = await response.blob();
+    return { audioUrl: URL.createObjectURL(blob) };
   }
 
   // ============================================

@@ -3,6 +3,7 @@
 import asyncio
 import subprocess
 import sys
+import time
 from typing import Any
 
 from app.accessibility.base import AccessibilityDriver, UIElement, WindowInfo
@@ -22,6 +23,23 @@ _APP_LAUNCH_COMMANDS: dict[str, list[str]] = {
     "vscode": ["cmd", "/c", "start", "code"],
     "spotify": ["cmd", "/c", "start", "spotify:"],
 }
+
+_APP_WINDOW_TITLE_HINTS: dict[str, str] = {
+    "notepad": "Notepad",
+    "calculator": "Calculator",
+    "explorer": "File Explorer",
+    "chrome": "Chrome",
+    "code": "Visual Studio Code",
+    "vscode": "Visual Studio Code",
+    "spotify": "Spotify",
+}
+
+_DESKTOP_WINDOW_TITLES: frozenset[str] = frozenset({
+    "",
+    "program manager",
+    "desktop",
+    "taskbar",
+})
 
 
 class WinAccessibilityDriver(AccessibilityDriver):
@@ -59,6 +77,10 @@ class WinAccessibilityDriver(AccessibilityDriver):
             if not win.Exists(1, 0.2):
                 return {"focused": False, "error": f"Window '{title_query}' not found."}
             win.SetFocus()
+            fg = auto.GetForegroundWindow()
+            fg_name = (getattr(fg, "Name", "") or "").strip()
+            if title_query.lower() not in fg_name.lower() and fg_name.lower() in _DESKTOP_WINDOW_TITLES:
+                return {"focused": False, "error": f"Window '{title_query}' did not acquire foreground focus."}
             return {"focused": True, "title": win.Name}
 
         return await asyncio.to_thread(_focus)
@@ -133,17 +155,46 @@ class WinAccessibilityDriver(AccessibilityDriver):
         def _type() -> dict[str, Any]:
             if window_title:
                 win = auto.WindowControl(searchDepth=1, SubName=window_title)
-                if win.Exists(1, 0.2):
-                    win.SetFocus()
+                if not win.Exists(1, 0.2):
+                    return {"typed": False, "error": f"Target window '{window_title}' not found."}
+                win.SetFocus()
+
+            fg = auto.GetForegroundWindow()
+            fg_name = (getattr(fg, "Name", "") or "").strip()
+            if fg is None or fg_name.lower() in _DESKTOP_WINDOW_TITLES:
+                return {"typed": False, "error": "Refused to type: no active non-desktop foreground window."}
+            if window_title and window_title.lower() not in fg_name.lower():
+                return {
+                    "typed": False,
+                    "error": f"Foreground window '{fg_name}' does not match '{window_title}'.",
+                }
+
             auto.SendKeys(text)
-            return {"typed": True, "length": len(text)}
+            return {"typed": True, "length": len(text), "window": fg_name}
 
         return await asyncio.to_thread(_type)
 
     async def open_app(self, app_name: str) -> dict[str, Any]:
         self._require_windows()
-        cmd = _APP_LAUNCH_COMMANDS.get(app_name.strip().lower())
+        normalized = app_name.strip().lower()
+        cmd = _APP_LAUNCH_COMMANDS.get(normalized)
         if not cmd:
             return {"opened": False, "error": f"Unknown app '{app_name}'."}
-        await asyncio.to_thread(subprocess.Popen, cmd)
-        return {"opened": True, "app_name": app_name.strip().lower()}
+
+        def _launch_and_wait() -> dict[str, Any]:
+            subprocess.Popen(cmd)
+            title_hint = _APP_WINDOW_TITLE_HINTS.get(normalized, normalized)
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                win = auto.WindowControl(searchDepth=1, SubName=title_hint)
+                if win.Exists(0.2, 0.1):
+                    win.SetFocus()
+                    return {"opened": True, "app_name": normalized, "title": win.Name}
+                time.sleep(0.2)
+            return {
+                "opened": False,
+                "app_name": normalized,
+                "error": f"Timed out waiting for '{title_hint}' window to appear and focus.",
+            }
+
+        return await asyncio.to_thread(_launch_and_wait)

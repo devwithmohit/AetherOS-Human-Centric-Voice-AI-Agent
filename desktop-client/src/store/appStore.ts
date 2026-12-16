@@ -6,7 +6,7 @@ export interface ActionApproval {
   actionId: string;
   actionType: string;
   riskLevel?: string;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXECUTED' | 'FAILED';
 }
 
 export interface Message {
@@ -100,7 +100,10 @@ interface AppState {
   // Chat
   messages: Message[];
   addMessage: (message: Omit<Message, 'id' | 'timestamp'>) => void;
-  updateApprovalStatus: (actionId: string, status: 'APPROVED' | 'REJECTED') => void;
+  updateApprovalStatus: (
+    actionId: string,
+    status: 'APPROVED' | 'REJECTED' | 'EXECUTED' | 'FAILED'
+  ) => void;
   clearMessages: () => void;
   isTyping: boolean;
   setTyping: (isTyping: boolean) => void;

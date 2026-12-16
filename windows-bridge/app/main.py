@@ -38,6 +38,7 @@ class BridgeClient:
         request_id = payload.get("request_id", "")
         command = str(payload.get("command", "")).strip().lower()
         params: dict[str, Any] = payload.get("params") or {}
+        approval_token = payload.get("approval_token") or params.get("approval_token")
 
         try:
             if command == "whatsapp_read":
@@ -58,7 +59,6 @@ class BridgeClient:
             if command == "whatsapp_send":
                 contact = str(params.get("contact_name", ""))
                 text = str(params.get("text", ""))
-                approval_token = payload.get("approval_token") or params.get("approval_token")
                 approval_verified = bool(payload.get("approval_verified", False))
                 result = await self.whatsapp_bot.send_whatsapp_message(
                     contact_name=contact,
@@ -77,7 +77,11 @@ class BridgeClient:
             if command == "ui_action":
                 action = str(params.get("action", "")).strip().lower()
                 action_params = params.get("args") or params
-                decision = self.policy_guard.validate_ui_action(action, action_params)
+                decision = self.policy_guard.validate_ui_action(
+                    action,
+                    action_params,
+                    approval_token=approval_token,
+                )
                 if not decision.allowed:
                     return {
                         "type": "action_result",
@@ -87,12 +91,17 @@ class BridgeClient:
                         "error": decision.reason,
                     }
                 data = await self._execute_ui_action(action, action_params)
+                action_ok = True
+                if isinstance(data, dict):
+                    if data.get("opened") is False or data.get("typed") is False or data.get("focused") is False:
+                        action_ok = False
                 return {
                     "type": "action_result",
                     "request_id": request_id,
-                    "ok": True,
+                    "ok": action_ok,
                     "blocked": False,
                     "data": data,
+                    "error": data.get("error") if isinstance(data, dict) and not action_ok else None,
                 }
 
             return {
@@ -145,6 +154,19 @@ class BridgeClient:
             return await self.driver.open_app(str(args.get("app_name", "")))
         raise ValueError(f"Unsupported UI action: {action}")
 
+    async def process_ws_message(self, ws: Any, raw: str) -> None:
+        """Process a single incoming WebSocket JSON frame."""
+        msg = json.loads(raw)
+        msg_type = msg.get("type")
+        if msg_type == "ping":
+            await ws.send(json.dumps({"type": "pong"}))
+            return
+        if msg_type == "pong":
+            return
+        if msg_type == "execute":
+            result = await self.handle_command(msg)
+            await ws.send(json.dumps(result))
+
     async def run_forever(self) -> None:
         """Maintain persistent outbound WebSocket connection to brain-server."""
         while True:
@@ -152,19 +174,16 @@ class BridgeClient:
                 async with websockets.connect(self.settings.BRAIN_WS_URL) as ws:
                     logger.info("Connected to brain-server at %s", self.settings.BRAIN_WS_URL)
                     while True:
-                        raw = await asyncio.wait_for(
-                            ws.recv(),
-                            timeout=self.settings.HEARTBEAT_INTERVAL_SECONDS,
-                        )
-                        msg = json.loads(raw)
-                        if msg.get("type") == "ping":
-                            await ws.send(json.dumps({"type": "pong"}))
+                        try:
+                            raw = await asyncio.wait_for(
+                                ws.recv(),
+                                timeout=self.settings.HEARTBEAT_INTERVAL_SECONDS,
+                            )
+                        except asyncio.TimeoutError:
+                            # Idle connection: send lightweight client ping instead of dropping socket
+                            await ws.send(json.dumps({"type": "ping"}))
                             continue
-                        if msg.get("type") == "execute":
-                            result = await self.handle_command(msg)
-                            await ws.send(json.dumps(result))
-            except asyncio.TimeoutError:
-                continue
+                        await self.process_ws_message(ws, raw)
             except Exception as exc:
                 logger.warning("Bridge connection error (%s); reconnecting...", exc)
                 await asyncio.sleep(self.settings.RECONNECT_DELAY_SECONDS)

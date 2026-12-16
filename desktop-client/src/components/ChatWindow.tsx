@@ -293,10 +293,13 @@ const MessageBubble: React.FC<{ message: Message }> = ({ message }) => {
                   </div>
                 ) : (
                   <div
-                    className={`mt-2 text-xs font-semibold ${
+                    className={`mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-semibold ${
+                      message.approval.status === 'EXECUTED' ||
                       message.approval.status === 'APPROVED'
-                        ? 'text-emerald-400'
-                        : 'text-red-400'
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                        : message.approval.status === 'FAILED'
+                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        : 'bg-red-500/20 text-red-300 border border-red-500/40'
                     }`}
                   >
                     Status: {message.approval.status}

@@ -11,6 +11,7 @@ from app.models import (
     clear_pending_clarification,
     get_latest_pending_approval,
     get_pending_clarification,
+    mark_approval_execution_result,
     set_pending_clarification,
 )
 from app.routers.bridge import bridge_manager
@@ -32,7 +33,8 @@ _WHATSAPP_READ_PATTERN = re.compile(
 _SENSITIVE_INTENT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            r"\bwhatsapp\b|\bsend\s+(a\s+)?message\b|\bmessage\s+bhej|\breply\s+(kar|to)\b",
+            r"\bwhatsapp\b|\bsend\s+(a\s+)?message\b|\bmessage\s+bhej"
+            r"|\breply\s+(kar|karo|to)\b|\bko\s+likho\b",
             re.I,
         ),
         "WHATSAPP_SEND",
@@ -46,6 +48,7 @@ _SENSITIVE_INTENT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 
 _VOICE_APPROVE_PATTERNS: frozenset[str] = frozenset({
     "yes",
+    "yes please",
     "yeah",
     "yep",
     "approve",
@@ -57,6 +60,7 @@ _VOICE_APPROVE_PATTERNS: frozenset[str] = frozenset({
     "haan",
     "ha",
     "haan bhej do",
+    "haan kar do",
     "bhej do",
     "kar do",
     "send it",
@@ -65,6 +69,7 @@ _VOICE_APPROVE_PATTERNS: frozenset[str] = frozenset({
 
 _VOICE_REJECT_PATTERNS: frozenset[str] = frozenset({
     "no",
+    "no cancel",
     "nope",
     "reject",
     "rejected",
@@ -86,24 +91,35 @@ class DetectedIntent:
 
 
 def _parse_whatsapp_details(text: str) -> tuple[str | None, str | None]:
-    """Extract recipient and message body from English/Hinglish WhatsApp commands."""
+    """Extract recipient and message body from English & Hindi/Hinglish WhatsApp commands."""
     recipient: str | None = None
     message: str | None = None
+    cleaned = text.strip()
 
-    # Pattern 1: "Aman ko reply kar do ki main 15 minute mein call karta hoon"
+    # Pattern 1: "Aman ko WhatsApp pe message bhejo ki ..." / "Aman ko reply kar do ki ..." / "Aman ko reply karo ..."
     hinglish_prefix = re.search(
-        r"^([A-Za-z0-9_@.-]+)\s+ko\s+(?:reply|message)\b",
-        text.strip(),
+        r"^([A-Za-z0-9_@.-]+)\s+ko\s+(?:whatsapp\s+(?:pe|par)\s+|reply\s+|message\s+|likho\b)",
+        cleaned,
         re.IGNORECASE,
     )
     if hinglish_prefix:
         recipient = hinglish_prefix.group(1).strip()
 
-    # Pattern 2: "to Alice saying hello" / "to Bob: hi"
+    # Pattern 2: "WhatsApp par Rahul ko likho ki ..." / "WhatsApp pe Aman ko message bhejo ..."
+    if not recipient:
+        par_ko_match = re.search(
+            r"\bwhatsapp\s+(?:par|pe)\s+([A-Za-z0-9_@.-]+)\s+ko\b",
+            cleaned,
+            re.IGNORECASE,
+        )
+        if par_ko_match:
+            recipient = par_ko_match.group(1).strip()
+
+    # Pattern 3: "to Alice saying hello" / "to Bob: hi"
     if not recipient:
         rec_match = re.search(
-            r"\b(?:to|ko)\s+([A-Za-z0-9_@.-]+(?:\s+[A-Za-z0-9_@.-]+)?)(?=\s+(?:saying|that|message|ki|reply|:|$))",
-            text,
+            r"\b(?:to|ko)\s+([A-Za-z0-9_@.-]+(?:\s+[A-Za-z0-9_@.-]+)?)(?=\s+(?:saying|that|message|ki|reply|likho|:|$))",
+            cleaned,
             re.IGNORECASE,
         )
         if rec_match:
@@ -111,15 +127,27 @@ def _parse_whatsapp_details(text: str) -> tuple[str | None, str | None]:
             if candidate.lower() not in {"whatsapp", "message", "par", "pe"}:
                 recipient = candidate
 
+    # Extract message body after 'saying', 'message', 'that', 'ki', ':', or 'reply karo ...'
     msg_match = re.search(
         r"(?:\bsaying\b|\bmessage\b\s*:?|\bthat\b|\bki\b|:)\s+(.+)$",
-        text,
+        cleaned,
         re.IGNORECASE,
     )
     if msg_match:
         candidate_msg = msg_match.group(1).strip().strip("\"'")
-        if candidate_msg and candidate_msg.lower() not in {"bhej do", "bhejo", "send"}:
+        if candidate_msg and candidate_msg.lower() not in {"bhej do", "bhejo", "send", "karo"}:
             message = candidate_msg
+    elif recipient:
+        # Handle "Aman ko reply karo main 5 min me aata hu" (without 'ki')
+        no_ki_match = re.search(
+            r"\b(?:reply\s+karo|reply\s+kar\s+do|likho|bhejo)\s+(.+)$",
+            cleaned,
+            re.IGNORECASE,
+        )
+        if no_ki_match:
+            candidate_msg = no_ki_match.group(1).strip().strip("\"'")
+            if candidate_msg and candidate_msg.lower() not in {"bhej do", "bhejo", "send", "karo", "do"}:
+                message = candidate_msg
 
     return recipient, message
 
@@ -157,9 +185,8 @@ class AgentOrchestrator:
 
     def _detect_intent(self, text: str) -> DetectedIntent:
         """Classify user text into an action type for safety evaluation."""
-        # Check safe WhatsApp read before send
         if _WHATSAPP_READ_PATTERN.search(text) and not re.search(
-            r"\b(send|reply|bhej|bhejo)\b", text, re.I
+            r"\b(send|reply|bhej|bhejo|likho)\b", text, re.I
         ):
             return DetectedIntent(action_type="WHATSAPP_READ", target=text.strip())
 
@@ -372,18 +399,18 @@ class AgentOrchestrator:
         cleaned = text.strip()
         await add_chat_message(self.db_path, session_id, role="user", content=cleaned)
 
-        # 1. Hands-free voice/text approval resolution if a PENDING approval exists
+        # 1. Voice/text approval check runs BEFORE clarification handling so confirmations
+        #    like "haan bhej do" or "cancel" always resolve an active PENDING approval first.
         pending_approval = await get_latest_pending_approval(self.db_path, session_id)
-        if pending_approval is not None:
-            voice_decision = _normalize_voice_decision(cleaned)
-            if voice_decision is not None:
-                return await self.handle_approval(
-                    session_id=session_id,
-                    action_id=pending_approval.action_id,
-                    approve=voice_decision,
-                    voice_reply=voice_reply,
-                    voice=voice,
-                )
+        voice_decision = _normalize_voice_decision(cleaned)
+        if pending_approval is not None and voice_decision is not None:
+            return await self.handle_approval(
+                session_id=session_id,
+                action_id=pending_approval.action_id,
+                approve=voice_decision,
+                voice_reply=voice_reply,
+                voice=voice,
+            )
 
         # 2. Resume any active mid-task clarification
         clarification_reply = await self._handle_clarification_followup(
@@ -568,10 +595,13 @@ class AgentOrchestrator:
             risk_level=evaluation.risk_level.value,
         )
 
-    async def _dispatch_approved_action(self, record: Any) -> dict[str, Any] | None:
+    async def _dispatch_approved_action(self, record: Any) -> dict[str, Any]:
         """Dispatch an APPROVED action to the connected Windows Bridge."""
         if not await self.safety_gate.verify_approved(self.db_path, record.action_id):
             return {"ok": False, "blocked": True, "error": "Approval not verified."}
+
+        if not bridge_manager.is_connected():
+            return {"ok": False, "blocked": False, "error": "Windows Bridge is not connected."}
 
         if record.action_type == "WHATSAPP_SEND":
             recipient = record.payload.get("recipient") or record.target
@@ -586,6 +616,9 @@ class AgentOrchestrator:
         if record.action_type in ("OPEN_APPLICATION", "OS_ACTION"):
             app_name = record.payload.get("app_name", "")
             text_to_type = record.payload.get("text_to_type", "")
+            if not app_name and not text_to_type:
+                return {"ok": False, "blocked": False, "error": "No target application or text specified."}
+
             if app_name:
                 open_res = await bridge_manager.dispatch_command(
                     "ui_action",
@@ -593,16 +626,40 @@ class AgentOrchestrator:
                     approval_token=record.action_id,
                     approval_verified=True,
                 )
-                if open_res.get("ok") and text_to_type:
-                    return await bridge_manager.dispatch_command(
+                if not open_res.get("ok"):
+                    return open_res
+
+            if text_to_type:
+                if app_name:
+                    focus_res = await bridge_manager.dispatch_command(
                         "ui_action",
-                        {"action": "type_text", "text": text_to_type},
+                        {"action": "focus_window", "title_query": app_name},
                         approval_token=record.action_id,
                         approval_verified=True,
                     )
-                return open_res
+                    if not focus_res.get("ok") or focus_res.get("data", {}).get("focused") is False:
+                        return {
+                            "ok": False,
+                            "blocked": False,
+                            "error": focus_res.get("error")
+                            or focus_res.get("data", {}).get("error")
+                            or f"Failed to focus '{app_name}' before typing.",
+                        }
 
-        return None
+                return await bridge_manager.dispatch_command(
+                    "ui_action",
+                    {
+                        "action": "type_text",
+                        "text": text_to_type,
+                        "window_title": app_name or None,
+                    },
+                    approval_token=record.action_id,
+                    approval_verified=True,
+                )
+
+            return {"ok": True, "data": {"opened": True, "app_name": app_name}}
+
+        return {"ok": False, "blocked": False, "error": f"No bridge executor for '{record.action_type}'."}
 
     async def handle_approval(
         self,
@@ -612,35 +669,38 @@ class AgentOrchestrator:
         voice_reply: bool = False,
         voice: str | None = None,
     ) -> dict[str, Any]:
-        """Resolve a pending approval and dispatch to Windows Bridge if approved."""
+        """Resolve a pending approval (session-scoped) and dispatch to Windows Bridge."""
         record = await self.safety_gate.resolve_approval(
             db_path=self.db_path,
             action_id=action_id,
             approve=approve,
+            session_id=session_id,
         )
 
         bridge_result: dict[str, Any] | None = None
         if record.status == ApprovalStatus.APPROVED:
-            if bridge_manager.is_connected():
-                bridge_result = await self._dispatch_approved_action(record)
-                if bridge_result and bridge_result.get("ok"):
-                    reply_text = (
-                        f"Action '{record.action_type}' ({record.action_id}) approved and executed "
-                        "via Windows Bridge."
-                    )
-                else:
-                    err = (bridge_result or {}).get("error", "execution failed")
-                    reply_text = (
-                        f"Action '{record.action_type}' ({record.action_id}) approved, "
-                        f"but Windows Bridge reported: {err}"
-                    )
-            else:
+            bridge_result = await self._dispatch_approved_action(record)
+            succeeded = bool(bridge_result and bridge_result.get("ok"))
+            updated_record = await mark_approval_execution_result(
+                self.db_path,
+                record.action_id,
+                succeeded=succeeded,
+            )
+            final_status = updated_record.status.value
+            if succeeded:
                 reply_text = (
-                    f"Action '{record.action_type}' ({record.action_id}) approved. "
-                    "Ready for execution via Windows Bridge."
+                    f"Action '{record.action_type}' ({record.action_id}) approved and executed "
+                    "via Windows Bridge."
                 )
-            executed = True
+                executed = True
+            else:
+                reason = (bridge_result or {}).get("error", "Unknown bridge failure.")
+                reply_text = (
+                    f"Approval recorded, but Windows bridge is not connected/failed: {reason}"
+                )
+                executed = False
         else:
+            final_status = record.status.value
             reply_text = (
                 f"Action '{record.action_type}' ({record.action_id}) rejected and cancelled."
             )
@@ -651,7 +711,7 @@ class AgentOrchestrator:
             session_id,
             role="assistant",
             content=reply_text,
-            metadata={"action_id": record.action_id, "status": record.status.value},
+            metadata={"action_id": record.action_id, "status": final_status},
         )
         return await self._build_reply(
             session_id,
@@ -662,7 +722,7 @@ class AgentOrchestrator:
             action_id=record.action_id,
             action_type=record.action_type,
             risk_level=record.risk_level,
-            status=record.status.value,
+            status=final_status,
             executed=executed,
             bridge_result=bridge_result,
         )

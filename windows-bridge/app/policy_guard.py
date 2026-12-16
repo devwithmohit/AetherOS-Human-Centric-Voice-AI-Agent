@@ -1,7 +1,8 @@
 """Strict Windows safety boundary for windows-bridge.
 
 Blocks any action targeting Windows Settings (ms-settings:), Control Panel,
-Registry, Task Manager, shells/terminals, admin elevation, or system paths.
+Registry, Task Manager, shells/terminals, admin elevation, or system paths,
+and enforces HITL approval tokens on state-mutating UI actions.
 """
 
 from dataclasses import dataclass
@@ -9,14 +10,19 @@ import re
 from typing import Any
 
 
-SAFE_UI_ACTIONS: frozenset[str] = frozenset({
+READ_ONLY_UI_ACTIONS: frozenset[str] = frozenset({
     "list_windows",
     "focus_window",
     "inspect_elements",
+})
+
+MUTATING_UI_ACTIONS: frozenset[str] = frozenset({
     "click_element",
     "type_text",
     "open_app",
 })
+
+SAFE_UI_ACTIONS: frozenset[str] = READ_ONLY_UI_ACTIONS | MUTATING_UI_ACTIONS
 
 DEFAULT_ALLOWED_APPS: frozenset[str] = frozenset({
     "chrome",
@@ -91,7 +97,12 @@ class PolicyGuard:
                 )
         return None
 
-    def validate_ui_action(self, action: str, params: dict[str, Any] | None = None) -> PolicyDecision:
+    def validate_ui_action(
+        self,
+        action: str,
+        params: dict[str, Any] | None = None,
+        approval_token: str | None = None,
+    ) -> PolicyDecision:
         """Validate a Windows UI automation action before execution."""
         normalized_action = action.strip().lower()
         params = params or {}
@@ -105,6 +116,21 @@ class PolicyGuard:
         blocked_reason = self._contains_blocked_pattern(normalized_action, params)
         if blocked_reason:
             return PolicyDecision(allowed=False, reason=blocked_reason)
+
+        if normalized_action in MUTATING_UI_ACTIONS:
+            token = (
+                approval_token
+                or params.get("approval_token")
+                or params.get("action_id")
+            )
+            if not token or not str(token).strip():
+                return PolicyDecision(
+                    allowed=False,
+                    reason=(
+                        f"Refused: mutating UI action '{normalized_action}' requires a "
+                        "non-empty approval_token from brain-server."
+                    ),
+                )
 
         if normalized_action == "open_app":
             app_name = str(params.get("app_name", "")).strip().lower()

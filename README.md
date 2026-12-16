@@ -1,6 +1,6 @@
 # AetherOS — Human-Centric Voice AI Agent
 
-AetherOS is a local-first, voice-capable AI assistant built on a clean, single-process **FastAPI + WebSocket** backend (`brain-server/`) paired with an **Electron + React** desktop client (`desktop-client/`).
+AetherOS is a local-first, voice-capable AI assistant built on a clean, single-process **FastAPI + WebSocket** backend (`brain-server/`) paired with an **Electron + React** desktop client (`desktop-client/`) and a native **Windows Accessibility + WhatsApp Web Bridge** (`windows-bridge/`).
 
 > **Note:** Legacy microservices code is preserved on the `backup/legacy-microservices` branch.
 
@@ -9,11 +9,13 @@ AetherOS is a local-first, voice-capable AI assistant built on a clean, single-p
 ## Architecture
 
 - **`brain-server/`**: Unified FastAPI backend (port `8000`) with:
-  - Async SQLite persistence (`aiosqlite`) for `sessions`, `chat_messages`, and `pending_approvals`
-  - Fail-closed Human-in-the-Loop `SafetyGate` (`PENDING -> APPROVED / REJECTED`) and strict Windows system/registry/admin blocklist
+  - Async SQLite persistence (`aiosqlite`) for `sessions`, `chat_messages`, `pending_approvals`, and `pending_clarifications`
+  - Fail-closed Human-in-the-Loop `SafetyGate` (`PENDING -> APPROVED -> EXECUTED / FAILED` or `REJECTED`) and strict Windows system/registry/admin blocklist
+  - Real two-way voice via `edge-tts` (TTS) and `faster-whisper` (STT)
   - Google GenAI (`google-genai`) reasoning with clean offline fallback
   - WebSocket `/ws` & `/ws/bridge`, plus REST endpoints `/health`, `/api/stt/transcribe`, `/api/tts/synthesize`, and `/api/bridge/status`
-- **`desktop-client/`**: Electron + React + TypeScript UI connecting to `http://localhost:8000`
+- **`windows-bridge/`**: Native Windows UIAutomation + persistent Playwright WhatsApp Web agent connected to `/ws/bridge`
+- **`desktop-client/`**: Electron + React + TypeScript UI connecting to `http://127.0.0.1:8000`
 
 ---
 
@@ -27,13 +29,13 @@ Uses [`uv`](https://docs.astral.sh/uv/) for an isolated virtual environment (no 
 cd brain-server
 uv venv
 source .venv/bin/activate
-uv pip install fastapi "uvicorn[standard]" pydantic pydantic-settings aiosqlite google-genai httpx pytest pytest-asyncio websockets python-multipart
+uv pip install fastapi "uvicorn[standard]" pydantic pydantic-settings aiosqlite google-genai httpx pytest pytest-asyncio websockets python-multipart edge-tts faster-whisper
 
-# Optional: configure Gemini API key
+# Optional: configure Gemini API key or ENABLE_LOCAL_WHISPER=true
 cp .env.example .env
 
-# Start the server
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+# Bind to 0.0.0.0 so both WSL2 and the Windows host can connect
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 Verify health:
@@ -60,12 +62,15 @@ pnpm dev
 
 ## Running on Windows Host (`windows-bridge/`)
 
-On Windows 11 with WSL2 (or native Windows), `windows-bridge/` connects outbound to `brain-server` at `ws://127.0.0.1:8000/ws/bridge` for safe Windows UIAutomation and persistent WhatsApp Web automation:
+On Windows 11 with WSL2 (or native Windows), `windows-bridge/` connects outbound to `brain-server` at `ws://127.0.0.1:8000/ws/bridge`:
+
+- **WSL2 Mirrored Networking (Recommended):** Keep `BRAIN_WS_URL=ws://127.0.0.1:8000/ws/bridge` in `windows-bridge/.env`.
+- **WSL2 Legacy NAT Networking:** Find your WSL2 IP (`hostname -I` inside WSL2) and set `BRAIN_WS_URL=ws://<WSL2_IP>:8000/ws/bridge` in `windows-bridge/.env` (requires `brain-server` bound to `0.0.0.0`).
 
 1. **Start `brain-server`** (in WSL2 or Windows):
    ```bash
    cd brain-server && source .venv/bin/activate
-   uvicorn app.main:app --host 127.0.0.1 --port 8000
+   uvicorn app.main:app --host 0.0.0.0 --port 8000
    ```
 2. **Start `windows-bridge`** on the Windows host (PowerShell):
    ```powershell

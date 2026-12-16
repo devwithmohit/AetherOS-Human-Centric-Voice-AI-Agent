@@ -156,7 +156,13 @@ class WebSocketService {
       case 'response': {
         store.setTyping(false);
 
-        if (message.action_id && (message.status === 'APPROVED' || message.status === 'REJECTED')) {
+        if (
+          message.action_id &&
+          (message.status === 'APPROVED' ||
+            message.status === 'REJECTED' ||
+            message.status === 'EXECUTED' ||
+            message.status === 'FAILED')
+        ) {
           store.updateApprovalStatus(message.action_id, message.status);
         }
 
@@ -265,12 +271,20 @@ class WebSocketService {
     this.stopHeartbeat();
     if (this.reconnectTimeout) {
       clearTimeout(this.reconnectTimeout);
+      this.reconnectTimeout = null;
     }
     if (this.ws) {
       this.ws.close(1000, 'Intentional disconnect');
       this.ws = null;
     }
     useAppStore.getState().setConnected(false);
+  }
+
+  reconnect(): Promise<void> {
+    this.disconnect();
+    this.reconnectAttempts = 0;
+    this.isIntentionallyClosed = false;
+    return this.connect();
   }
 
   isConnected(): boolean {

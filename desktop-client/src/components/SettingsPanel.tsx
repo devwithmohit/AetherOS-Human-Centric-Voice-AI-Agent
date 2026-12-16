@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useAppStore } from '@store/appStore';
+import { wsService } from '@services/websocket';
 
 const TTS_VOICE_OPTIONS = [
   { id: 'en-IN-NeerjaNeural', label: 'Neerja (English - India)' },
@@ -20,11 +21,20 @@ export const SettingsPanel: React.FC = () => {
   }, [settings]);
 
   const handleSave = () => {
+    const endpointChanged =
+      localSettings.wsUrl !== settings.wsUrl ||
+      localSettings.gatewayUrl !== settings.gatewayUrl;
+
     updateSettings({
       ...localSettings,
       apiGatewayUrl: localSettings.gatewayUrl,
       voice: localSettings.ttsVoice,
     });
+
+    if (endpointChanged) {
+      wsService.reconnect().catch(() => {});
+    }
+
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2000);
   };

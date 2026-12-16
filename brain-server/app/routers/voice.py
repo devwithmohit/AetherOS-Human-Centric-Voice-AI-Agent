@@ -48,7 +48,7 @@ def _get_whisper_model(model_size: str) -> Any:
 
 
 def transcribe_audio_bytes(audio_bytes: bytes, settings: Settings) -> dict[str, Any]:
-    """Transcribe audio bytes using faster-whisper when enabled, else clean fallback."""
+    """Transcribe audio bytes using faster-whisper when enabled, else transparent fallback."""
     if not settings.ENABLE_LOCAL_WHISPER:
         return {
             "text": "",
@@ -58,7 +58,7 @@ def transcribe_audio_bytes(audio_bytes: bytes, settings: Settings) -> dict[str, 
             "duration_ms": 0,
             "bytes_received": len(audio_bytes),
             "engine": "faster-whisper-disabled",
-            "note": "Set ENABLE_LOCAL_WHISPER=true to enable local Whisper transcription.",
+            "warning": "Local Whisper is disabled (ENABLE_LOCAL_WHISPER=false)",
         }
 
     model = _get_whisper_model(settings.WHISPER_MODEL_SIZE)
@@ -76,9 +76,18 @@ def transcribe_audio_bytes(audio_bytes: bytes, settings: Settings) -> dict[str, 
 
 
 @router.post("/stt/transcribe")
-async def transcribe_audio(file: UploadFile = File(...)) -> dict[str, Any]:
-    """Speech-to-Text endpoint backed by faster-whisper (lazy-loaded)."""
-    audio_bytes = await file.read()
+async def transcribe_audio(
+    file: UploadFile | None = File(default=None),
+    audio: UploadFile | None = File(default=None),
+) -> dict[str, Any]:
+    """Speech-to-Text endpoint accepting either 'file' or 'audio' multipart field."""
+    upload = file or audio
+    if upload is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Missing audio upload: provide multipart field 'file' or 'audio'.",
+        )
+    audio_bytes = await upload.read()
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Uploaded audio file is empty.")
     settings = get_settings()

@@ -53,7 +53,9 @@
       "output": "release"
     },
     "files": [
-      "dist/**/*",
+      "dist/electron/**/*",
+      "dist/renderer/**/*",
+      "public/assets/icons/**/*",
       "package.json"
     ],
     "win": {
@@ -62,7 +64,7 @@
     },
     "mac": {
       "target": ["dmg"],
-      "icon": "public/assets/icons/app-icon.icns"
+      "icon": "public/assets/icons/app-icon.png"
     },
     "linux": {
       "target": ["AppImage"],

@@ -1,4 +1,4 @@
-"""SQLite schema definitions and async CRUD operations."""
+"""SQLite schema definitions and atomic async CRUD operations."""
 
 from datetime import datetime, timezone
 from enum import Enum
@@ -16,6 +16,8 @@ class ApprovalStatus(str, Enum):
     PENDING = "PENDING"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+    EXECUTED = "EXECUTED"
+    FAILED = "FAILED"
     BLOCKED = "BLOCKED"
 
 
@@ -351,32 +353,77 @@ async def update_approval_status(
     db_path: str,
     action_id: str,
     new_status: ApprovalStatus,
+    session_id: str | None = None,
 ) -> PendingApprovalRecord:
-    """Transition a PENDING approval to APPROVED or REJECTED (fail-closed)."""
+    """Atomically transition PENDING -> APPROVED or REJECTED using compare-and-set."""
+    if new_status not in (ApprovalStatus.APPROVED, ApprovalStatus.REJECTED):
+        raise ValueError(f"Unsupported target approval status: '{new_status.value}'.")
+
     record = await get_pending_approval(db_path, action_id)
     if record is None:
         raise ValueError(f"Approval record '{action_id}' not found.")
+
+    if session_id is not None and record.session_id != session_id:
+        raise ValueError(
+            f"Session mismatch: approval '{action_id}' belongs to a different session."
+        )
 
     if record.status != ApprovalStatus.PENDING:
         raise ValueError(
             f"Invalid state transition: '{action_id}' is already '{record.status.value}'."
         )
 
-    if new_status not in (ApprovalStatus.APPROVED, ApprovalStatus.REJECTED):
-        raise ValueError(f"Unsupported target approval status: '{new_status.value}'.")
-
     now = _utc_now_iso()
     conn = await _connect(db_path)
     try:
-        await conn.execute(
-            "UPDATE pending_approvals SET status = ?, updated_at = ? WHERE action_id = ?",
-            (new_status.value, now, action_id),
+        cursor = await conn.execute(
+            """
+            UPDATE pending_approvals
+            SET status = ?, updated_at = ?
+            WHERE action_id = ? AND status = ?
+            """,
+            (new_status.value, now, action_id, ApprovalStatus.PENDING.value),
         )
         await conn.commit()
+        if cursor.rowcount != 1:
+            raise ValueError(
+                f"Concurrent state transition conflict for approval '{action_id}'."
+            )
     finally:
         await conn.close()
 
     return record.model_copy(update={"status": new_status, "updated_at": now})
+
+
+async def mark_approval_execution_result(
+    db_path: str,
+    action_id: str,
+    succeeded: bool,
+) -> PendingApprovalRecord:
+    """Atomically transition APPROVED -> EXECUTED or FAILED after bridge dispatch."""
+    target_status = ApprovalStatus.EXECUTED if succeeded else ApprovalStatus.FAILED
+    now = _utc_now_iso()
+    conn = await _connect(db_path)
+    try:
+        cursor = await conn.execute(
+            """
+            UPDATE pending_approvals
+            SET status = ?, updated_at = ?
+            WHERE action_id = ? AND status = ?
+            """,
+            (target_status.value, now, action_id, ApprovalStatus.APPROVED.value),
+        )
+        await conn.commit()
+        if cursor.rowcount != 1:
+            raise ValueError(
+                f"Cannot record execution result: '{action_id}' is not in APPROVED state."
+            )
+    finally:
+        await conn.close()
+
+    record = await get_pending_approval(db_path, action_id)
+    assert record is not None
+    return record
 
 
 async def set_pending_clarification(
