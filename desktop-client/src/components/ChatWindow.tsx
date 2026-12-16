@@ -2,22 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { useAppStore } from '@store/appStore';
+import { Message, useAppStore } from '@store/appStore';
 import { wsService } from '@services/websocket';
-
-interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant' | 'system';
-  content: string;
-  timestamp: Date;
-  audioUrl?: string;
-  toolStatus?: {
-    tool: string;
-    status: 'running' | 'complete' | 'error';
-    result?: string;
-  };
-  isMarkdown?: boolean;
-}
 
 interface ChatWindowProps {
   onUserInput?: (text: string) => void;
@@ -29,11 +15,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ onUserInput }) => {
   const inputMode = useAppStore((state) => state.inputMode);
   const setInputMode = useAppStore((state) => state.setInputMode);
   const addMessage = useAppStore((state) => state.addMessage);
+  const settings = useAppStore((state) => state.settings);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const [textInput, setTextInput] = useState('');
 
-  // Auto-scroll to bottom on new messages
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -41,24 +27,26 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ onUserInput }) => {
   }, [messages, isTyping]);
 
   const handleSendText = () => {
-    if (textInput.trim()) {
-      addMessage({
-        role: 'user',
-        content: textInput.trim(),
-      });
+    const trimmed = textInput.trim();
+    if (!trimmed) return;
 
-      // Send to backend via WebSocket
-      wsService.send({
-        type: 'message',
-        text: textInput.trim(),
-      });
+    addMessage({
+      role: 'user',
+      content: trimmed,
+    });
 
-      if (onUserInput) {
-        onUserInput(textInput.trim());
-      }
+    wsService.send({
+      type: 'message',
+      text: trimmed,
+      voice_reply: settings.voiceReplyEnabled,
+      voice: settings.ttsVoice,
+    });
 
-      setTextInput('');
+    if (onUserInput) {
+      onUserInput(trimmed);
     }
+
+    setTextInput('');
   };
 
   const handleKeyPress = (e: React.KeyboardEvent) => {
@@ -82,7 +70,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ onUserInput }) => {
           </div>
         </div>
         <div className="flex gap-2">
-          {/* Voice/Text toggle */}
           <div className="flex items-center bg-slate-700 rounded-lg p-1">
             <button
               className={`px-3 py-1 text-xs rounded transition-colors ${
@@ -148,8 +135,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ onUserInput }) => {
               <p className="text-sm text-slate-500 max-w-sm">
                 {inputMode === 'voice' ? (
                   <>
-                    Press <kbd>Ctrl + `</kbd> or say{' '}
-                    <span className="text-primary-400 font-medium">"Hey Jarvis"</span> to begin
+                    Press <kbd>Ctrl + `</kbd> or click <strong>Start Listening</strong> to speak
                   </>
                 ) : (
                   <>Type your message below or switch to voice mode</>
@@ -161,15 +147,12 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ onUserInput }) => {
               {messages.map((message) => (
                 <MessageBubble key={message.id} message={message} />
               ))}
-
-              {/* Typing indicator */}
               {isTyping && <TypingIndicator />}
             </>
           )}
         </AnimatePresence>
       </div>
 
-      {/* Input area - shown only in text mode */}
       {inputMode === 'text' && (
         <div className="px-6 py-4 bg-slate-800 border-t border-slate-700">
           <div className="flex gap-3">
@@ -192,7 +175,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ onUserInput }) => {
         </div>
       )}
 
-      {/* Voice mode hint */}
       {inputMode === 'voice' && (
         <div className="px-6 py-3 bg-slate-800 border-t border-slate-700">
           <p className="text-xs text-slate-500 text-center">
@@ -204,18 +186,27 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ onUserInput }) => {
   );
 };
 
-const MessageBubble: React.FC<{ message: ChatMessage }> = ({ message }) => {
+const MessageBubble: React.FC<{ message: Message }> = ({ message }) => {
   const isUser = message.role === 'user';
   const isSystem = message.role === 'system';
+  const settings = useAppStore((state) => state.settings);
 
-  const formatTime = (date: Date) => {
-    return new Intl.DateTimeFormat('en-US', {
+  const formatTime = (date: Date) =>
+    new Intl.DateTimeFormat('en-US', {
       hour: '2-digit',
       minute: '2-digit',
     }).format(date);
+
+  const handleApprovalDecision = (approve: boolean) => {
+    if (!message.approval || message.approval.status !== 'PENDING') return;
+    wsService.send({
+      type: approve ? 'approve' : 'reject',
+      action_id: message.approval.actionId,
+      voice_reply: settings.voiceReplyEnabled,
+      voice: settings.ttsVoice,
+    });
   };
 
-  // System messages (tool status, etc.)
   if (isSystem) {
     return (
       <motion.div
@@ -239,8 +230,7 @@ const MessageBubble: React.FC<{ message: ChatMessage }> = ({ message }) => {
       exit={{ opacity: 0, scale: 0.95 }}
       transition={{ duration: 0.2 }}
     >
-      <div className={`flex gap-3 max-w-[70%] ${isUser ? 'flex-row-reverse' : 'flex-row'}`}>
-        {/* Avatar */}
+      <div className={`flex gap-3 max-w-[78%] ${isUser ? 'flex-row-reverse' : 'flex-row'}`}>
         <div
           className={`w-8 h-8 rounded-full flex-shrink-0 flex items-center justify-center ${
             isUser
@@ -248,84 +238,75 @@ const MessageBubble: React.FC<{ message: ChatMessage }> = ({ message }) => {
               : 'bg-gradient-to-br from-primary-500 to-accent-500'
           }`}
         >
-          <span className="text-white text-sm font-semibold">
-            {isUser ? 'U' : 'A'}
-          </span>
+          <span className="text-white text-xs font-bold">{isUser ? 'U' : 'A'}</span>
         </div>
 
-        {/* Message content */}
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-2">
           <div
             className={`px-4 py-3 rounded-2xl ${
               isUser
                 ? 'bg-gradient-to-br from-primary-600 to-primary-700 text-white'
-                : 'bg-slate-800 text-slate-100'
+                : message.blocked
+                ? 'bg-red-950/70 text-red-100 border border-red-500/60'
+                : 'bg-slate-800 text-slate-100 border border-slate-700'
             }`}
           >
-            {/* Tool execution status */}
-            {message.toolStatus && (
-              <div className="mb-2 flex items-center gap-2 text-xs opacity-80">
-                {message.toolStatus.status === 'running' && (
-                  <>
-                    <motion.div
-                      className="w-2 h-2 rounded-full bg-yellow-400"
-                      animate={{ opacity: [1, 0.3, 1] }}
-                      transition={{ duration: 1.5, repeat: Infinity }}
-                    />
-                    <span>Running {message.toolStatus.tool}...</span>
-                  </>
-                )}
-                {message.toolStatus.status === 'complete' && (
-                  <>
-                    <svg className="w-3 h-3 text-green-400" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-                    </svg>
-                    <span>Completed {message.toolStatus.tool}</span>
-                  </>
-                )}
-                {message.toolStatus.status === 'error' && (
-                  <>
-                    <svg className="w-3 h-3 text-red-400" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-                    </svg>
-                    <span>Error in {message.toolStatus.tool}</span>
-                  </>
-                )}
+            {message.clarificationNeeded && (
+              <div className="mb-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-300 text-xs font-medium">
+                Clarification Needed
               </div>
             )}
 
-            {/* Message content with markdown support */}
-            {message.isMarkdown ? (
+            {message.isMarkdown && !isUser ? (
               <div className="prose prose-invert prose-sm max-w-none">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                  {message.content}
-                </ReactMarkdown>
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
               </div>
             ) : (
               <p className="text-sm leading-relaxed whitespace-pre-wrap">{message.content}</p>
             )}
 
-            {/* Audio playback button */}
-            {message.audioUrl && (
-              <button
-                className="mt-2 flex items-center gap-2 text-xs opacity-70 hover:opacity-100 transition-opacity"
-                onClick={() => {
-                  const audio = new Audio(message.audioUrl);
-                  audio.play();
-                }}
-              >
-                <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
-                  <path d="M8 5v14l11-7z" />
-                </svg>
-                Play audio
-              </button>
+            {message.approval && (
+              <div className="mt-3 p-3 rounded-xl bg-slate-900/90 border border-amber-500/50 shadow-lg">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-amber-300">
+                    Action Confirmation • {message.approval.actionType}
+                  </span>
+                  <span className="px-2 py-0.5 text-[11px] font-semibold uppercase rounded bg-red-500/20 text-red-300 border border-red-500/40">
+                    Risk: {message.approval.riskLevel || 'high'}
+                  </span>
+                </div>
+
+                {message.approval.status === 'PENDING' ? (
+                  <div className="flex items-center gap-2 mt-2">
+                    <button
+                      onClick={() => handleApprovalDecision(true)}
+                      className="flex-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      onClick={() => handleApprovalDecision(false)}
+                      className="flex-1 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-colors"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    className={`mt-2 text-xs font-semibold ${
+                      message.approval.status === 'APPROVED'
+                        ? 'text-emerald-400'
+                        : 'text-red-400'
+                    }`}
+                  >
+                    Status: {message.approval.status}
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
-          {/* Timestamp */}
-          <span
-            className={`text-xs text-slate-500 px-2 ${isUser ? 'text-right' : 'text-left'}`}
-          >
+          <span className={`text-xs text-slate-500 ${isUser ? 'text-right' : 'text-left'}`}>
             {formatTime(message.timestamp)}
           </span>
         </div>
@@ -334,38 +315,29 @@ const MessageBubble: React.FC<{ message: ChatMessage }> = ({ message }) => {
   );
 };
 
-const TypingIndicator: React.FC = () => {
-  return (
-    <motion.div
-      className="flex justify-start"
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0 }}
-    >
-      <div className="flex gap-3 max-w-[70%]">
-        {/* Avatar */}
-        <div className="w-8 h-8 rounded-full flex-shrink-0 flex items-center justify-center bg-gradient-to-br from-primary-500 to-accent-500">
-          <span className="text-white text-sm font-semibold">A</span>
-        </div>
-
-        {/* Typing animation */}
-        <div className="px-4 py-3 bg-slate-800 rounded-2xl">
-          <div className="flex gap-1">
-            {[0, 1, 2].map((i) => (
-              <motion.div
-                key={i}
-                className="w-2 h-2 rounded-full bg-slate-500"
-                animate={{ y: [0, -8, 0] }}
-                transition={{
-                  duration: 0.6,
-                  repeat: Infinity,
-                  delay: i * 0.2,
-                }}
-              />
-            ))}
-          </div>
+const TypingIndicator: React.FC = () => (
+  <motion.div
+    className="flex justify-start"
+    initial={{ opacity: 0, y: 10 }}
+    animate={{ opacity: 1, y: 0 }}
+    exit={{ opacity: 0 }}
+  >
+    <div className="flex gap-3">
+      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary-500 to-accent-500 flex items-center justify-center">
+        <span className="text-white text-xs font-bold">A</span>
+      </div>
+      <div className="px-4 py-3 bg-slate-800 rounded-2xl border border-slate-700">
+        <div className="flex gap-1">
+          {[0, 1, 2].map((i) => (
+            <motion.div
+              key={i}
+              className="w-2 h-2 bg-slate-500 rounded-full"
+              animate={{ y: [0, -8, 0] }}
+              transition={{ duration: 0.6, repeat: Infinity, delay: i * 0.2 }}
+            />
+          ))}
         </div>
       </div>
-    </motion.div>
-  );
-};
+    </div>
+  </motion.div>
+);

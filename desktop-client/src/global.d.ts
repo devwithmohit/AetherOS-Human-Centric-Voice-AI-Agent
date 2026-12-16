@@ -1,4 +1,4 @@
-// Global type declarations for the renderer process
+export {};
 
 declare global {
   interface Window {
@@ -9,15 +9,6 @@ declare global {
       closeWindow: () => Promise<void>;
       shell: {
         openExternal: (url: string) => Promise<void>;
-      };
-      youtube: {
-        open: (params: { url: string; metadata?: any }) => Promise<{ success: boolean; windowId?: number; error?: string }>;
-        close: () => Promise<{ success: boolean }>;
-        getState: () => Promise<{ isOpen: boolean }>;
-        onProgress: (callback: (data: { action: string; message: string }) => void) => void;
-        onComplete: (callback: (data: { message: string }) => void) => void;
-        onError: (callback: (data: { action: string; error: string }) => void) => void;
-        onWindowClosed: (callback: () => void) => void;
       };
       onToggleRecording: (callback: () => void) => void;
       microphoneStart: () => Promise<{ success: boolean; error?: string }>;
@@ -40,5 +31,3 @@ declare global {
     };
   }
 }
-
-export { };

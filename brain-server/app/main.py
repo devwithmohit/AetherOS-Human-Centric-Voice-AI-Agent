@@ -61,7 +61,7 @@ async def health_check() -> JSONResponse:
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
-    """Primary bidirectional WebSocket for desktop-client chat and approvals."""
+    """Primary bidirectional WebSocket for desktop-client chat, voice, and approvals."""
     await websocket.accept()
     settings = getattr(app.state, "settings", get_settings())
     db_path = _get_db_path()
@@ -79,6 +79,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         while True:
             payload = await websocket.receive_json()
             msg_type = payload.get("type", "")
+            voice_reply = bool(payload.get("voice_reply", False))
+            chosen_voice = payload.get("voice")
 
             if msg_type == "ping":
                 await websocket.send_json({"type": "pong"})
@@ -92,7 +94,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                         "error": "Message 'text' cannot be empty.",
                     })
                     continue
-                response = await orchestrator.handle_message(session.id, text)
+                response = await orchestrator.handle_message(
+                    session_id=session.id,
+                    text=text,
+                    voice_reply=voice_reply,
+                    voice=chosen_voice,
+                )
                 response["timestamp"] = datetime.now(timezone.utc).isoformat()
                 await websocket.send_json(response)
                 continue
@@ -110,6 +117,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                         session_id=session.id,
                         action_id=action_id,
                         approve=(msg_type == "approve"),
+                        voice_reply=voice_reply,
+                        voice=chosen_voice,
                     )
                     response["timestamp"] = datetime.now(timezone.utc).isoformat()
                     await websocket.send_json(response)

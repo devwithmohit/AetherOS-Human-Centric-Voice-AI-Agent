@@ -3,12 +3,13 @@ import { motion } from 'framer-motion';
 
 interface VoiceVisualizerProps {
   isRecording: boolean;
+  isSpeaking?: boolean;
   audioLevel: number; // 0-100
-  onWakeWordDetected?: () => void;
 }
 
 export const VoiceVisualizer: React.FC<VoiceVisualizerProps> = ({
   isRecording,
+  isSpeaking = false,
   audioLevel,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -30,36 +31,44 @@ export const VoiceVisualizer: React.FC<VoiceVisualizerProps> = ({
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
       if (isRecording) {
-        // Update bars with smooth animation
         barsRef.current = barsRef.current.map((bar) => {
           const target = audioLevel * (0.5 + Math.random() * 0.5);
           return bar + (target - bar) * 0.2;
         });
+      } else if (isSpeaking) {
+        const now = Date.now() / 180;
+        barsRef.current = barsRef.current.map((bar, i) => {
+          const wave = (Math.sin(now + i * 0.45) * 0.5 + 0.5) * 65 + 15;
+          return bar + (wave - bar) * 0.25;
+        });
       } else {
-        // Fade to idle state
         barsRef.current = barsRef.current.map((bar) => bar * 0.9);
       }
 
-      // Draw bars
       barsRef.current.forEach((height, i) => {
         const x = i * barWidth;
         const normalizedHeight = (height / 100) * centerY * 0.8;
-
-        // Gradient for active state
-        const gradient = ctx.createLinearGradient(x, centerY - normalizedHeight, x, centerY + normalizedHeight);
+        const gradient = ctx.createLinearGradient(
+          x,
+          centerY - normalizedHeight,
+          x,
+          centerY + normalizedHeight
+        );
 
         if (isRecording) {
-          gradient.addColorStop(0, '#0ea5e9'); // primary-500
-          gradient.addColorStop(0.5, '#d946ef'); // accent-500
+          gradient.addColorStop(0, '#0ea5e9');
+          gradient.addColorStop(0.5, '#d946ef');
           gradient.addColorStop(1, '#0ea5e9');
+        } else if (isSpeaking) {
+          gradient.addColorStop(0, '#10b981');
+          gradient.addColorStop(0.5, '#06b6d4');
+          gradient.addColorStop(1, '#10b981');
         } else {
-          gradient.addColorStop(0, '#64748b'); // gray
+          gradient.addColorStop(0, '#64748b');
           gradient.addColorStop(1, '#475569');
         }
 
         ctx.fillStyle = gradient;
-
-        // Draw mirrored bars
         ctx.fillRect(x + 2, centerY - normalizedHeight, barWidth - 4, normalizedHeight * 2);
       });
 
@@ -73,7 +82,7 @@ export const VoiceVisualizer: React.FC<VoiceVisualizerProps> = ({
         cancelAnimationFrame(animationFrameRef.current);
       }
     };
-  }, [isRecording, audioLevel]);
+  }, [isRecording, isSpeaking, audioLevel]);
 
   return (
     <motion.div
@@ -82,22 +91,18 @@ export const VoiceVisualizer: React.FC<VoiceVisualizerProps> = ({
       animate={{ opacity: 1, scale: 1 }}
       transition={{ duration: 0.3 }}
     >
-      {/* Glow effect when recording */}
-      {isRecording && (
+      {(isRecording || isSpeaking) && (
         <motion.div
-          className="absolute inset-0 bg-gradient-to-r from-primary-500/20 to-accent-500/20"
-          animate={{
-            opacity: [0.3, 0.6, 0.3],
-          }}
-          transition={{
-            duration: 2,
-            repeat: Infinity,
-            ease: 'easeInOut',
-          }}
+          className={`absolute inset-0 ${
+            isSpeaking
+              ? 'bg-gradient-to-r from-emerald-500/20 to-cyan-500/20'
+              : 'bg-gradient-to-r from-primary-500/20 to-accent-500/20'
+          }`}
+          animate={{ opacity: [0.3, 0.6, 0.3] }}
+          transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
         />
       )}
 
-      {/* Canvas for waveform */}
       <canvas
         ref={canvasRef}
         width={800}
@@ -105,7 +110,6 @@ export const VoiceVisualizer: React.FC<VoiceVisualizerProps> = ({
         className="absolute inset-0 w-full h-full"
       />
 
-      {/* Status indicator */}
       <div className="absolute top-4 right-4 flex items-center gap-2">
         {isRecording && (
           <>
@@ -117,9 +121,18 @@ export const VoiceVisualizer: React.FC<VoiceVisualizerProps> = ({
             <span className="text-xs text-slate-300 font-medium">Listening</span>
           </>
         )}
+        {!isRecording && isSpeaking && (
+          <>
+            <motion.div
+              className="w-2 h-2 rounded-full bg-emerald-400"
+              animate={{ opacity: [1, 0.3, 1] }}
+              transition={{ duration: 1.2, repeat: Infinity }}
+            />
+            <span className="text-xs text-emerald-300 font-medium">Speaking</span>
+          </>
+        )}
       </div>
 
-      {/* Audio level indicator */}
       {isRecording && (
         <div className="absolute bottom-4 left-4 right-4">
           <div className="h-1 bg-slate-700 rounded-full overflow-hidden">

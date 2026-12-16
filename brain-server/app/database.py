@@ -8,6 +8,7 @@ import aiosqlite
 from app.models import (
     CHAT_MESSAGES_TABLE_SQL,
     PENDING_APPROVALS_TABLE_SQL,
+    PENDING_CLARIFICATIONS_TABLE_SQL,
     SESSIONS_TABLE_SQL,
 )
 
@@ -31,6 +32,7 @@ async def init_db(db_path: str) -> None:
         await conn.execute(SESSIONS_TABLE_SQL)
         await conn.execute(CHAT_MESSAGES_TABLE_SQL)
         await conn.execute(PENDING_APPROVALS_TABLE_SQL)
+        await conn.execute(PENDING_CLARIFICATIONS_TABLE_SQL)
         await conn.commit()
 
 

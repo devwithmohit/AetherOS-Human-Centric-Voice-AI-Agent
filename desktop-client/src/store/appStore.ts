@@ -2,12 +2,22 @@ import { create } from 'zustand';
 
 export type AppStatus = 'idle' | 'listening' | 'processing' | 'speaking';
 
+export interface ActionApproval {
+  actionId: string;
+  actionType: string;
+  riskLevel?: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+}
+
 export interface Message {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   timestamp: Date;
   audioUrl?: string;
+  approval?: ActionApproval;
+  clarificationNeeded?: boolean;
+  blocked?: boolean;
   toolStatus?: {
     tool: string;
     status: 'running' | 'complete' | 'error';
@@ -16,18 +26,72 @@ export interface Message {
   isMarkdown?: boolean;
 }
 
-export interface Memory {
-  id: string;
-  type: 'fact' | 'preference' | 'context';
-  content: string;
-  timestamp: Date;
-  source?: string;
+export interface PersistedSettings {
+  gatewayUrl: string;
+  wsUrl: string;
+  apiGatewayUrl: string;
+  voiceReplyEnabled: boolean;
+  ttsVoice: string;
+  voice: string;
+  theme: 'light' | 'dark' | 'auto';
+  pushToTalk: boolean;
+  autoStart: boolean;
+  recordingHotkey: string;
+  llmMode: 'local' | 'cloud' | 'hybrid';
+  llmModel: string;
+  shareAnalytics: boolean;
+}
+
+const SETTINGS_STORAGE_KEY = 'aetheros_settings_v2';
+
+const DEFAULT_SETTINGS: PersistedSettings = {
+  gatewayUrl: 'http://127.0.0.1:8000',
+  wsUrl: 'ws://127.0.0.1:8000/ws',
+  apiGatewayUrl: 'http://127.0.0.1:8000',
+  voiceReplyEnabled: true,
+  ttsVoice: 'en-IN-NeerjaNeural',
+  voice: 'en-IN-NeerjaNeural',
+  theme: 'dark',
+  pushToTalk: false,
+  autoStart: true,
+  recordingHotkey: 'CommandOrControl+`',
+  llmMode: 'cloud',
+  llmModel: 'gemini-2.5-flash',
+  shareAnalytics: false,
+};
+
+function loadPersistedSettings(): PersistedSettings {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return DEFAULT_SETTINGS;
+  }
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<PersistedSettings>;
+    const merged: PersistedSettings = { ...DEFAULT_SETTINGS, ...parsed };
+    merged.apiGatewayUrl = merged.gatewayUrl;
+    merged.voice = merged.ttsVoice;
+    return merged;
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+function savePersistedSettings(settings: PersistedSettings): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 interface AppState {
   // Status
   status: AppStatus;
   setStatus: (status: AppStatus) => void;
+  isSpeaking: boolean;
+  setSpeaking: (isSpeaking: boolean) => void;
 
   // Audio levels
   micLevel: number;
@@ -36,36 +100,17 @@ interface AppState {
   // Chat
   messages: Message[];
   addMessage: (message: Omit<Message, 'id' | 'timestamp'>) => void;
+  updateApprovalStatus: (actionId: string, status: 'APPROVED' | 'REJECTED') => void;
   clearMessages: () => void;
   isTyping: boolean;
   setTyping: (isTyping: boolean) => void;
   inputMode: 'voice' | 'text';
   setInputMode: (mode: 'voice' | 'text') => void;
 
-  // Memory
-  memories: Memory[];
-  addMemory: (memory: Omit<Memory, 'id' | 'timestamp'>) => void;
-  removeMemory: (id: string) => void;
-
   // Settings
-  settings: {
-    wakeWord: string;
-    pushToTalk: boolean;
-    autoStart: boolean;
-    theme: 'light' | 'dark' | 'auto';
-    voice: string;
-    apiGatewayUrl: string;
-    // Privacy
-    enableLearning: boolean;
-    dataRetentionDays: number;
-    shareAnalytics: boolean;
-    // Shortcuts
-    recordingHotkey: string;
-    // Models
-    llmMode: 'local' | 'cloud' | 'hybrid';
-    llmModel: string;
-  };
-  updateSettings: (settings: Partial<AppState['settings']>) => void;
+  settings: PersistedSettings;
+  updateSettings: (settings: Partial<PersistedSettings>) => void;
+  resetSettings: () => void;
 
   // WebSocket connection
   isConnected: boolean;
@@ -73,15 +118,18 @@ interface AppState {
 }
 
 export const useAppStore = create<AppState>((set) => ({
-  // Initial status
   status: 'idle',
   setStatus: (status) => set({ status }),
+  isSpeaking: false,
+  setSpeaking: (isSpeaking) =>
+    set((state) => ({
+      isSpeaking,
+      status: isSpeaking ? 'speaking' : state.status === 'speaking' ? 'idle' : state.status,
+    })),
 
-  // Audio
   micLevel: 0,
   setMicLevel: (micLevel) => set({ micLevel }),
 
-  // Chat
   messages: [],
   addMessage: (message) =>
     set((state) => ({
@@ -94,54 +142,45 @@ export const useAppStore = create<AppState>((set) => ({
         },
       ],
     })),
+  updateApprovalStatus: (actionId, status) =>
+    set((state) => ({
+      messages: state.messages.map((msg) =>
+        msg.approval?.actionId === actionId
+          ? { ...msg, approval: { ...msg.approval, status } }
+          : msg
+      ),
+    })),
   clearMessages: () => set({ messages: [] }),
   isTyping: false,
   setTyping: (isTyping) => set({ isTyping }),
   inputMode: 'voice',
   setInputMode: (inputMode) => set({ inputMode }),
 
-  // Memory
-  memories: [],
-  addMemory: (memory) =>
-    set((state) => ({
-      memories: [
-        ...state.memories,
-        {
-          ...memory,
-          id: crypto.randomUUID(),
-          timestamp: new Date(),
-        },
-      ],
-    })),
-  removeMemory: (id) =>
-    set((state) => ({
-      memories: state.memories.filter((m) => m.id !== id),
-    })),
-
-  // Settings
-  settings: {
-    wakeWord: 'hey jarvis',
-    pushToTalk: false,
-    autoStart: true,
-    theme: 'dark',
-    voice: 'en_US-lessac-medium',
-    apiGatewayUrl: 'http://localhost:8000', // Will be converted to ws:// by WebSocket service
-    // Privacy defaults
-    enableLearning: true,
-    dataRetentionDays: 30,
-    shareAnalytics: false,
-    // Shortcuts
-    recordingHotkey: 'CommandOrControl+`',
-    // Models
-    llmMode: 'local',
-    llmModel: 'llama3.2:3b',
+  settings: loadPersistedSettings(),
+  updateSettings: (partial) =>
+    set((state) => {
+      const next: PersistedSettings = {
+        ...state.settings,
+        ...partial,
+      };
+      if (partial.gatewayUrl !== undefined) {
+        next.apiGatewayUrl = partial.gatewayUrl;
+      } else if (partial.apiGatewayUrl !== undefined) {
+        next.gatewayUrl = partial.apiGatewayUrl;
+      }
+      if (partial.ttsVoice !== undefined) {
+        next.voice = partial.ttsVoice;
+      } else if (partial.voice !== undefined) {
+        next.ttsVoice = partial.voice;
+      }
+      savePersistedSettings(next);
+      return { settings: next };
+    }),
+  resetSettings: () => {
+    savePersistedSettings(DEFAULT_SETTINGS);
+    set({ settings: DEFAULT_SETTINGS });
   },
-  updateSettings: (settings) =>
-    set((state) => ({
-      settings: { ...state.settings, ...settings },
-    })),
 
-  // Connection
   isConnected: false,
   setConnected: (isConnected) => set({ isConnected }),
 }));

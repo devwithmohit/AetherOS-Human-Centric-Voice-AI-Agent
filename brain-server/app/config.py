@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     SQLITE_DB_PATH: str = "brain_server.db"
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
+    ENABLE_LOCAL_WHISPER: bool = False
+    WHISPER_MODEL_SIZE: str = "base"
+    TTS_DEFAULT_VOICE: str = "en-IN-NeerjaNeural"
     CORS_ORIGINS: list[str] = ["*"]
 
 

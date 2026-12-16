@@ -55,6 +55,19 @@ CREATE TABLE IF NOT EXISTS pending_approvals (
 );
 """
 
+PENDING_CLARIFICATIONS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS pending_clarifications (
+    session_id TEXT PRIMARY KEY,
+    action_type TEXT NOT NULL,
+    missing_fields TEXT NOT NULL DEFAULT '[]',
+    partial_data TEXT NOT NULL DEFAULT '{}',
+    prompt_text TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+"""
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -84,6 +97,16 @@ class PendingApprovalRecord(BaseModel):
     risk_level: str
     prompt_text: str
     status: ApprovalStatus
+    created_at: str
+    updated_at: str
+
+
+class PendingClarificationRecord(BaseModel):
+    session_id: str
+    action_type: str
+    missing_fields: list[str] = Field(default_factory=list)
+    partial_data: dict[str, Any] = Field(default_factory=dict)
+    prompt_text: str
     created_at: str
     updated_at: str
 
@@ -263,6 +286,21 @@ async def create_pending_approval(
     )
 
 
+def _row_to_approval(row: aiosqlite.Row) -> PendingApprovalRecord:
+    return PendingApprovalRecord(
+        action_id=row["action_id"],
+        session_id=row["session_id"],
+        action_type=row["action_type"],
+        target=row["target"],
+        payload=json.loads(row["payload"] or "{}"),
+        risk_level=row["risk_level"],
+        prompt_text=row["prompt_text"],
+        status=ApprovalStatus(row["status"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
 async def get_pending_approval(
     db_path: str,
     action_id: str,
@@ -280,20 +318,31 @@ async def get_pending_approval(
             (action_id,),
         ) as cursor:
             row = await cursor.fetchone()
-            if row is None:
-                return None
-            return PendingApprovalRecord(
-                action_id=row["action_id"],
-                session_id=row["session_id"],
-                action_type=row["action_type"],
-                target=row["target"],
-                payload=json.loads(row["payload"] or "{}"),
-                risk_level=row["risk_level"],
-                prompt_text=row["prompt_text"],
-                status=ApprovalStatus(row["status"]),
-                created_at=row["created_at"],
-                updated_at=row["updated_at"],
-            )
+            return _row_to_approval(row) if row is not None else None
+    finally:
+        await conn.close()
+
+
+async def get_latest_pending_approval(
+    db_path: str,
+    session_id: str,
+) -> PendingApprovalRecord | None:
+    """Fetch the most recent PENDING approval for a given session."""
+    conn = await _connect(db_path)
+    try:
+        async with conn.execute(
+            """
+            SELECT action_id, session_id, action_type, target, payload,
+                   risk_level, prompt_text, status, created_at, updated_at
+            FROM pending_approvals
+            WHERE session_id = ? AND status = ?
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (session_id, ApprovalStatus.PENDING.value),
+        ) as cursor:
+            row = await cursor.fetchone()
+            return _row_to_approval(row) if row is not None else None
     finally:
         await conn.close()
 
@@ -328,3 +377,100 @@ async def update_approval_status(
         await conn.close()
 
     return record.model_copy(update={"status": new_status, "updated_at": now})
+
+
+async def set_pending_clarification(
+    db_path: str,
+    session_id: str,
+    action_type: str,
+    missing_fields: list[str],
+    partial_data: dict[str, Any],
+    prompt_text: str,
+) -> PendingClarificationRecord:
+    """Persist or update mid-task clarification context for a session."""
+    now = _utc_now_iso()
+    await create_session(db_path, session_id=session_id)
+
+    conn = await _connect(db_path)
+    try:
+        await conn.execute(
+            """
+            INSERT INTO pending_clarifications (
+                session_id, action_type, missing_fields, partial_data,
+                prompt_text, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_id) DO UPDATE SET
+                action_type = excluded.action_type,
+                missing_fields = excluded.missing_fields,
+                partial_data = excluded.partial_data,
+                prompt_text = excluded.prompt_text,
+                updated_at = excluded.updated_at
+            """,
+            (
+                session_id,
+                action_type,
+                json.dumps(missing_fields),
+                json.dumps(partial_data),
+                prompt_text,
+                now,
+                now,
+            ),
+        )
+        await conn.commit()
+    finally:
+        await conn.close()
+
+    return PendingClarificationRecord(
+        session_id=session_id,
+        action_type=action_type,
+        missing_fields=missing_fields,
+        partial_data=partial_data,
+        prompt_text=prompt_text,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+async def get_pending_clarification(
+    db_path: str,
+    session_id: str,
+) -> PendingClarificationRecord | None:
+    """Fetch any active mid-task clarification for a session."""
+    conn = await _connect(db_path)
+    try:
+        async with conn.execute(
+            """
+            SELECT session_id, action_type, missing_fields, partial_data,
+                   prompt_text, created_at, updated_at
+            FROM pending_clarifications
+            WHERE session_id = ?
+            """,
+            (session_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+            if row is None:
+                return None
+            return PendingClarificationRecord(
+                session_id=row["session_id"],
+                action_type=row["action_type"],
+                missing_fields=json.loads(row["missing_fields"] or "[]"),
+                partial_data=json.loads(row["partial_data"] or "{}"),
+                prompt_text=row["prompt_text"],
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+            )
+    finally:
+        await conn.close()
+
+
+async def clear_pending_clarification(db_path: str, session_id: str) -> None:
+    """Delete any active mid-task clarification for a session."""
+    conn = await _connect(db_path)
+    try:
+        await conn.execute(
+            "DELETE FROM pending_clarifications WHERE session_id = ?",
+            (session_id,),
+        )
+        await conn.commit()
+    finally:
+        await conn.close()
