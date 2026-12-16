@@ -253,14 +253,18 @@ async def legacy_stt_transcribe(
 @app.post("/api/tts/synthesize")
 async def legacy_tts_synthesize(
     request: Request,
-    text: str,
-    voice: str = "en-US-Standard-A",
-    speed: float = 1.0,
 ):
-    """Legacy TTS endpoint for backward compatibility."""
+    """Legacy TTS endpoint for backward compatibility.
+    Accepts JSON body: { text: str, voice?: str, speed?: float }
+    """
     from app.routers.voice_router import text_to_speech, TTSRequest
 
-    tts_request = TTSRequest(text=text, voice=voice, speed=speed)
+    body = await request.json()
+    tts_request = TTSRequest(
+        text=body.get("text", ""),
+        voice=body.get("voice", "en-US-Standard-A"),
+        speed=body.get("speed", 1.0),
+    )
     return await text_to_speech(request, tts_request)
 
 

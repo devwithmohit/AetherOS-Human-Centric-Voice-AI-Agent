@@ -38,7 +38,7 @@ parking_lot = "0.12"                   # Faster mutexes
 num_cpus = "1.16"                      # CPU core detection
 
 # HTTP server
-axum = "0.7"
+axum = { version = "0.7", features = ["multipart"] }
 tower = "0.4"
 tower-http = { version = "0.5", features = ["trace"] }
 

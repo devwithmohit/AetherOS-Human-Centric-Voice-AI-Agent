@@ -125,7 +125,7 @@ export const useAppStore = create<AppState>((set) => ({
     autoStart: true,
     theme: 'dark',
     voice: 'en_US-lessac-medium',
-    apiGatewayUrl: 'http://localhost:8000',
+    apiGatewayUrl: 'http://localhost:8000', // Will be converted to ws:// by WebSocket service
     // Privacy defaults
     enableLearning: true,
     dataRetentionDays: 30,

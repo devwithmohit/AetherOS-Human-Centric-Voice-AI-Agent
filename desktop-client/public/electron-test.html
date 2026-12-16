@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Electron API Test</title>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            max-width: 800px;
+            margin: 50px auto;
+            padding: 20px;
+            background: #0f172a;
+            color: #e2e8f0;
+        }
+        .test-result {
+            padding: 20px;
+            margin: 20px 0;
+            border-radius: 8px;
+            border: 2px solid;
+        }
+        .success {
+            background: #064e3b;
+            border-color: #10b981;
+        }
+        .error {
+            background: #7f1d1d;
+            border-color: #ef4444;
+        }
+        .code {
+            background: #1e293b;
+            padding: 15px;
+            border-radius: 6px;
+            margin: 10px 0;
+            font-family: 'Courier New', monospace;
+            overflow-x: auto;
+        }
+        button {
+            background: #3b82f6;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
+            margin: 10px 5px;
+        }
+        button:hover {
+            background: #2563eb;
+        }
+        h1 { color: #60a5fa; }
+        h2 { color: #93c5fd; margin-top: 30px; }
+    </style>
+</head>
+<body>
+    <h1>🔍 Electron API Diagnostic</h1>
+
+    <div id="environment-test"></div>
+    <div id="electron-api-test"></div>
+    <div id="youtube-test"></div>
+
+    <h2>🧪 Manual Tests</h2>
+    <button onclick="testYouTube()">Test YouTube Handler</button>
+    <button onclick="testMicrophone()">Test Microphone</button>
+    <button onclick="location.reload()">Reload Page</button>
+
+    <script>
+        // Test 1: Environment Detection
+        function testEnvironment() {
+            const isElectron = !!window.electron;
+            const isChrome = /Chrome/.test(navigator.userAgent) && !window.electron;
+
+            const result = document.getElementById('environment-test');
+            if (isElectron) {
+                result.className = 'test-result success';
+                result.innerHTML = `
+                    <h2>✅ Running in Electron</h2>
+                    <p>Perfect! You're in the correct environment.</p>
+                    <div class="code">
+                        User Agent: ${navigator.userAgent}<br>
+                        window.electron: Available ✅
+                    </div>
+                `;
+            } else if (isChrome) {
+                result.className = 'test-result error';
+                result.innerHTML = `
+                    <h2>❌ Running in Chrome Browser</h2>
+                    <p><strong>THIS IS THE PROBLEM!</strong></p>
+                    <p>You opened localhost:3000 in Chrome instead of Electron.</p>
+                    <h3>How to fix:</h3>
+                    <ol>
+                        <li>Close this Chrome tab</li>
+                        <li>In Terminal: <code>bun run dev</code></li>
+                        <li>Wait for Electron WINDOW to open (not browser)</li>
+                        <li>Electron window looks like a desktop app</li>
+                    </ol>
+                `;
+            } else {
+                result.className = 'test-result error';
+                result.innerHTML = `
+                    <h2>⚠️ Unknown Environment</h2>
+                    <p>Not sure what environment this is.</p>
+                    <div class="code">User Agent: ${navigator.userAgent}</div>
+                `;
+            }
+        }
+
+        // Test 2: Electron API
+        function testElectronAPI() {
+            const result = document.getElementById('electron-api-test');
+
+            if (!window.electron) {
+                result.className = 'test-result error';
+                result.innerHTML = `
+                    <h2>❌ window.electron is undefined</h2>
+                    <p>This means preload script didn't run or you're not in Electron.</p>
+                `;
+                return;
+            }
+
+            const apis = {
+                'youtube': !!window.electron.youtube,
+                'youtube.open': typeof window.electron.youtube?.open === 'function',
+                'youtube.close': typeof window.electron.youtube?.close === 'function',
+                'shell': !!window.electron.shell,
+                'microphoneStart': typeof window.electron.microphoneStart === 'function',
+            };
+
+            const allGood = Object.values(apis).every(v => v);
+
+            result.className = allGood ? 'test-result success' : 'test-result error';
+            result.innerHTML = `
+                <h2>${allGood ? '✅' : '⚠️'} Electron API Status</h2>
+                <div class="code">
+                    ${Object.entries(apis).map(([key, value]) =>
+                        `${value ? '✅' : '❌'} window.electron.${key}`
+                    ).join('<br>')}
+                </div>
+                ${allGood ? '<p>All APIs are available!</p>' : '<p>Some APIs are missing.</p>'}
+            `;
+        }
+
+        // Test 3: YouTube Handler
+        function testYouTubeHandler() {
+            const result = document.getElementById('youtube-test');
+
+            if (!window.electron?.youtube) {
+                result.className = 'test-result error';
+                result.innerHTML = `<h2>❌ YouTube Handler Not Available</h2>`;
+                return;
+            }
+
+            result.className = 'test-result success';
+            result.innerHTML = `
+                <h2>✅ YouTube Handler Available</h2>
+                <p>Click button below to test:</p>
+                <button onclick="testYouTube()">Open YouTube Test</button>
+                <div id="youtube-result"></div>
+            `;
+        }
+
+        // Interactive test functions
+        async function testYouTube() {
+            if (!window.electron?.youtube?.open) {
+                alert('❌ YouTube handler not available!');
+                return;
+            }
+
+            const resultDiv = document.getElementById('youtube-result') ||
+                              document.querySelector('#youtube-test');
+
+            resultDiv.innerHTML = '<p>⏳ Opening YouTube...</p>';
+
+            try {
+                const result = await window.electron.youtube.open({
+                    url: 'https://www.youtube.com/results?search_query=test',
+                    metadata: {
+                        type: 'multi_step',
+                        steps: []
+                    }
+                });
+
+                resultDiv.innerHTML = `
+                    <div class="code">
+                        ✅ Success!<br>
+                        Window ID: ${result.windowId}<br>
+                        Success: ${result.success}
+                    </div>
+                `;
+            } catch (error) {
+                resultDiv.innerHTML = `
+                    <div class="code" style="color: #ef4444;">
+                        ❌ Error: ${error.message}
+                    </div>
+                `;
+            }
+        }
+
+        async function testMicrophone() {
+            if (!window.electron?.microphoneGetState) {
+                alert('❌ Microphone API not available!');
+                return;
+            }
+
+            try {
+                const state = await window.electron.microphoneGetState();
+                alert('✅ Microphone state: ' + JSON.stringify(state, null, 2));
+            } catch (error) {
+                alert('❌ Error: ' + error.message);
+            }
+        }
+
+        // Run tests on load
+        window.addEventListener('DOMContentLoaded', () => {
+            testEnvironment();
+            testElectronAPI();
+            testYouTubeHandler();
+        });
+    </script>
+</body>
+</html>

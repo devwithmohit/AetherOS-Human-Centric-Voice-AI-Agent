@@ -10,7 +10,10 @@ export type WebSocketMessageType =
   | 'audio_chunk'
   | 'error'
   | 'ping'
-  | 'pong';
+  | 'pong'
+  | 'message'
+  | 'voice_input'
+  | 'text_input';
 
 export interface WebSocketMessage {
   type: WebSocketMessageType;
@@ -22,6 +25,22 @@ export interface WebSocketMessage {
   result?: string;
   error?: string;
   timestamp?: string;
+  execute?: {
+    url: string;
+    [key: string]: any;
+  };
+  action?: string;
+  metadata?: {
+    type?: string;
+    steps?: Array<{
+      action: string;
+      selector?: string;
+      url?: string;
+      delay?: number;
+    }>;
+    topic?: string;
+    [key: string]: any;
+  };
 }
 
 class WebSocketService {
@@ -166,18 +185,73 @@ class WebSocketService {
 
         // Handle client-side execution instructions
         if (message.execute && message.execute.url) {
-          console.log('🚀 Executing command on client:', message.execute);
+          console.log('[WebSocket] 🚀 Executing on client:');
+          console.log('   action:', message.action);
+          console.log('   url:', message.execute.url);
+          console.log('   window.electron:', window.electron ? '✅' : '❌');
+          console.log('   window.electron.youtube:', window.electron?.youtube ? '✅' : '❌');
+          console.log('   metadata:', message.metadata ? '✅' : '❌');
+          if (message.metadata?.steps) {
+            console.log('   automation steps:', message.metadata.steps.length);
+          }
 
-          // Use Electron shell to open URL in default browser
-          if (window.electron && window.electron.shell) {
-            window.electron.shell.openExternal(message.execute.url).then(() => {
-              console.log('✅ URL opened:', message.execute.url);
+          // Check if this is a YouTube automation request
+          if (message.action === 'youtube_play' && window.electron?.youtube) {
+            console.log('[YouTube] 🎬 Calling window.electron.youtube.open()');
+            console.log('[YouTube] Metadata:', JSON.stringify(message.metadata, null, 2));
+
+            // Use in-app YouTube window with automation
+            window.electron.youtube.open({
+              url: message.execute.url,
+              metadata: message.metadata,
+            }).then((result: { success: boolean; windowId?: number; error?: string }) => {
+              console.log('[YouTube] 🎬 Response:', result);
+
+              if (result.success) {
+                console.log('✅ YouTube window opened:', result.windowId);
+                // Show toast notification
+                store.addMessage({
+                  role: 'system',
+                  content: '🎬 Opening YouTube player...',
+                });
+              } else {
+                console.error('❌ Failed to open YouTube window:', result.error);
+                // Fallback to external browser
+                if (window.electron?.shell && message.execute?.url) {
+                  window.electron.shell.openExternal(message.execute.url);
+                }
+              }
             }).catch((error: any) => {
-              console.error('❌ Failed to open URL:', error);
+              console.error('❌ YouTube window error:', error);
+              // Fallback to external browser
+              if (window.electron?.shell && message.execute?.url) {
+                window.electron.shell.openExternal(message.execute.url);
+              }
             });
           } else {
-            // Fallback to window.open if Electron API not available
-            window.open(message.execute.url, '_blank');
+            // Regular URL - open in external browser
+            const executeUrl = message.execute?.url;
+
+            // Debug: Check what's available
+            console.log('🔍 Web search debug:');
+            console.log('   window.electron:', !!window.electron);
+            console.log('   window.electron.shell:', !!window.electron?.shell);
+            console.log('   window.electron.shell.openExternal:', typeof window.electron?.shell?.openExternal);
+            console.log('   executeUrl:', executeUrl);
+
+            if (window.electron?.shell?.openExternal && executeUrl) {
+              // Electron - use shell.openExternal
+              console.log('🚀 Opening via Electron shell.openExternal...');
+              window.electron.shell.openExternal(executeUrl).then(() => {
+                console.log('✅ URL opened:', executeUrl);
+              }).catch((error: any) => {
+                console.error('❌ Failed to open URL:', error);
+              });
+            } else if (executeUrl) {
+              // Browser fallback - use window.open
+              console.log('🌐 Electron API not available, using window.open fallback');
+              window.open(executeUrl, '_blank');
+            }
           }
         }
         break;

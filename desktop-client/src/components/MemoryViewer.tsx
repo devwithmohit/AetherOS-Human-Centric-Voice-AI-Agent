@@ -11,7 +11,7 @@ interface MemoryViewerProps {
 type TabType = 'recent' | 'preferences' | 'episodic';
 
 export const MemoryViewer: React.FC<MemoryViewerProps> = ({
-  userId,
+  userId: _userId,
   onDeleteMemory,
   onEditPreference,
 }) => {
@@ -191,7 +191,7 @@ export const MemoryViewer: React.FC<MemoryViewerProps> = ({
               {recentContext.length === 0 ? (
                 <EmptyState message="No recent conversations yet. Start chatting to see context." />
               ) : (
-                recentContext.map((msg, index) => (
+                recentContext.map((msg) => (
                   <div
                     key={msg.id}
                     className="bg-slate-800 rounded-lg p-4 border border-slate-700"

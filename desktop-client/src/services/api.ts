@@ -1,55 +1,128 @@
-import axios, { AxiosInstance, AxiosError } from 'axios';
 import { useAppStore } from '@store/appStore';
 
+/**
+ * API Response type from IPC proxy
+ */
+interface ApiProxyResponse {
+  status: number;
+  data: any;
+  ok: boolean;
+  error?: string;
+}
+
+/**
+ * Determines if we're running inside Electron with the IPC API proxy available.
+ */
+function isElectronWithProxy(): boolean {
+  return typeof window !== 'undefined' && !!window.electron?.api;
+}
+
+/**
+ * ApiClient routes all HTTP calls through the Electron main process IPC proxy
+ * when running in Electron, or falls back to fetch for browser dev mode.
+ *
+ * This avoids CSP/CORS issues since the main process (Node.js) makes the actual
+ * HTTP calls to Docker services, not the renderer process.
+ */
 class ApiClient {
-  private client: AxiosInstance;
-  private baseURL: string;
-
-  constructor() {
-    this.baseURL = useAppStore.getState().settings.apiGatewayUrl;
-    this.client = axios.create({
-      baseURL: this.baseURL,
-      timeout: 30000,
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    });
-
-    this.setupInterceptors();
+  private getBaseURL(): string {
+    return useAppStore.getState().settings.apiGatewayUrl;
   }
 
-  private setupInterceptors() {
-    // Request interceptor
-    this.client.interceptors.request.use(
-      (config) => {
-        // Update base URL from settings
-        const currentUrl = useAppStore.getState().settings.apiGatewayUrl;
-        if (currentUrl !== this.baseURL) {
-          this.baseURL = currentUrl;
-          config.baseURL = currentUrl;
-        }
-        return config;
-      },
-      (error) => Promise.reject(error)
-    );
+  /**
+   * Core request method — routes through IPC proxy or falls back to fetch.
+   */
+  private async request(method: string, path: string, data?: any, headers?: Record<string, string>): Promise<any> {
+    if (isElectronWithProxy()) {
+      // Route through Electron main process IPC proxy
+      const response: ApiProxyResponse = await window.electron.api.request(method, path, data, headers);
 
-    // Response interceptor
-    this.client.interceptors.response.use(
-      (response) => response,
-      (error: AxiosError) => {
-        console.error('API Error:', error.response?.data || error.message);
-        return Promise.reject(error);
+      if (!response.ok) {
+        const errorMsg = response.error || response.data?.error || `Request failed with status ${response.status}`;
+        console.error(`API Error [${method} ${path}]:`, errorMsg);
+        throw new Error(errorMsg);
       }
-    );
+
+      return response.data;
+    } else {
+      // Browser fallback — direct fetch (dev mode only)
+      const baseURL = this.getBaseURL();
+      const options: RequestInit = {
+        method: method.toUpperCase(),
+        headers: {
+          'Content-Type': 'application/json',
+          ...headers,
+        },
+      };
+
+      if (data && ['POST', 'PUT', 'PATCH'].includes(method.toUpperCase())) {
+        options.body = JSON.stringify(data);
+      }
+
+      const response = await fetch(`${baseURL}${path}`, options);
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData.error || `Request failed with status ${response.status}`);
+      }
+
+      return response.json();
+    }
   }
 
+  /**
+   * Upload a file via multipart form data through IPC proxy.
+   */
+  private async upload(path: string, file: Blob, filename: string, additionalFields?: Record<string, string>): Promise<any> {
+    if (isElectronWithProxy()) {
+      // Convert Blob to ArrayBuffer for IPC transfer
+      const buffer = await file.arrayBuffer();
+      const response: ApiProxyResponse = await window.electron.api.upload(path, buffer, filename, additionalFields);
+
+      if (!response.ok) {
+        const errorMsg = response.error || response.data?.error || `Upload failed with status ${response.status}`;
+        throw new Error(errorMsg);
+      }
+
+      return response.data;
+    } else {
+      // Browser fallback
+      const baseURL = this.getBaseURL();
+      const formData = new FormData();
+      formData.append('audio', file, filename);
+      if (additionalFields) {
+        for (const [key, value] of Object.entries(additionalFields)) {
+          formData.append(key, value);
+        }
+      }
+
+      const response = await fetch(`${baseURL}${path}`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!response.ok) {
+        throw new Error(`Upload failed with status ${response.status}`);
+      }
+
+      return response.json();
+    }
+  }
+
+  // ============================================
   // Health check
+  // ============================================
   async healthCheck(): Promise<{ status: string; version?: string }> {
-    const response = await this.client.get('/health');
-    return response.data;
+    if (isElectronWithProxy()) {
+      const response = await window.electron.api.health();
+      return response.data;
+    }
+    return this.request('GET', '/health');
   }
 
-  // Speech-to-Text
+  // ============================================
+  // Speech-to-Text (uses legacy route for backward compat)
+  // ============================================
   async transcribeAudio(audioBlob: Blob): Promise<{
     text?: string;
     transcript?: string;
@@ -57,95 +130,87 @@ class ApiClient {
     language?: string;
     duration_ms?: number;
   }> {
-    const formData = new FormData();
-    formData.append('audio', audioBlob, 'recording.webm');
-
-    const response = await this.client.post('/api/stt/transcribe', formData, {
-      headers: {
-        'Content-Type': 'multipart/form-data',
-      },
-    });
-
-    return response.data;
+    return this.upload('/api/stt/transcribe', audioBlob, 'recording.webm');
   }
 
-  // Text-to-Speech
+  // ============================================
+  // Text-to-Speech (uses legacy route)
+  // ============================================
   async synthesizeSpeech(text: string, voice?: string): Promise<{ audioUrl: string }> {
-    const response = await this.client.post('/api/tts/synthesize', {
+    return this.request('POST', '/api/tts/synthesize', {
       text,
       voice: voice || useAppStore.getState().settings.voice,
     });
-
-    return response.data;
   }
 
-  // Chat completion
+  // ============================================
+  // Chat completion (via orchestrator WebSocket)
+  // Note: Primary chat goes through WebSocket, this is the REST fallback
+  // ============================================
   async sendMessage(message: string, conversationId?: string): Promise<{
     response: string;
     audioUrl?: string;
     conversationId: string;
     toolCalls?: any[];
   }> {
-    const response = await this.client.post('/api/chat/message', {
+    return this.request('POST', '/api/v1/agent/chat', {
       message,
       conversationId,
       model: useAppStore.getState().settings.llmModel,
       mode: useAppStore.getState().settings.llmMode,
     });
-
-    return response.data;
   }
 
-  // Memory API
+  // ============================================
+  // Memory API (uses v1 prefix to match backend router)
+  // ============================================
   async getMemories(userId?: string): Promise<any[]> {
-    const response = await this.client.get('/api/memory/list', {
-      params: { userId },
-    });
-
-    return response.data.memories || [];
+    const params = userId ? `?userId=${userId}` : '';
+    const data = await this.request('GET', `/api/v1/memory/list${params}`);
+    return data.memories || [];
   }
 
   async deleteMemory(memoryId: string): Promise<void> {
-    await this.client.delete(`/api/memory/${memoryId}`);
+    await this.request('DELETE', `/api/v1/memory/${memoryId}`);
   }
 
   async updateMemory(memoryId: string, content: string): Promise<void> {
-    await this.client.put(`/api/memory/${memoryId}`, { content });
+    await this.request('PUT', `/api/v1/memory/${memoryId}`, { content });
   }
 
   async clearMemories(userId?: string): Promise<void> {
-    await this.client.post('/api/memory/clear', { userId });
+    await this.request('POST', '/api/v1/memory/clear', { userId });
   }
 
   async getRecentContext(limit: number = 10): Promise<any[]> {
-    const response = await this.client.get('/api/memory/recent', {
-      params: { limit },
-    });
-
-    return response.data.context || [];
+    const data = await this.request('GET', `/api/v1/memory/recent?limit=${limit}`);
+    return data.context || [];
   }
 
+  // ============================================
   // Settings sync
+  // ============================================
   async syncSettings(settings: any): Promise<void> {
-    await this.client.post('/api/settings/sync', settings);
+    await this.request('POST', '/api/v1/agent/settings/sync', settings);
   }
 
   async getSettings(): Promise<any> {
-    const response = await this.client.get('/api/settings');
-    return response.data;
+    return this.request('GET', '/api/v1/agent/settings');
   }
 
+  // ============================================
   // Tool execution
+  // ============================================
   async executeToolCall(toolName: string, parameters: any): Promise<any> {
-    const response = await this.client.post('/api/tools/execute', {
+    return this.request('POST', '/api/v1/executor/execute', {
       tool: toolName,
       parameters,
     });
-
-    return response.data;
   }
 
+  // ============================================
   // Analytics (if enabled)
+  // ============================================
   async sendAnalytics(event: string, data: any): Promise<void> {
     const { shareAnalytics } = useAppStore.getState().settings;
 
@@ -154,7 +219,7 @@ class ApiClient {
     }
 
     try {
-      await this.client.post('/api/analytics/event', {
+      await this.request('POST', '/api/v1/agent/analytics/event', {
         event,
         data,
         timestamp: new Date().toISOString(),

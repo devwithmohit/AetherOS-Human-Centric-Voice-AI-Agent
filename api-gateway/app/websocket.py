@@ -254,6 +254,14 @@ async def _handle_websocket(
                     # Handle regular text message (chat/command)
                     await handle_message(session_id, message)
 
+                elif message_type == "voice_input":
+                    # Handle voice input with audio data
+                    await handle_voice_input(session_id, message)
+
+                elif message_type == "text_input":
+                    # Handle direct text input (same as "message" but explicit)
+                    await handle_text_input(session_id, message)
+
                 elif message_type == "stt_stream":
                     # Handle streaming STT
                     await handle_stt_stream(session_id, message)
@@ -335,12 +343,12 @@ async def handle_message(session_id: str, message: Dict[str, Any]):
     try:
         import httpx
 
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(
-                "http://aether-orchestrator:8001/process",
+                f"{settings.ORCHESTRATOR_URL}/process-intelligent",
                 json={
                     "text": text,
-                    "session_id": session_id,
+                    "user_id": session_id,
                 },
             )
 
@@ -348,7 +356,7 @@ async def handle_message(session_id: str, message: Dict[str, Any]):
                 result = response.json()
 
                 response_text = result.get("response", "I processed your request.")
-                intent = result.get("intent")
+                intent = result.get("real_intent") or result.get("intent")
                 executed = result.get("executed", False)
                 error = result.get("error")
 
@@ -356,6 +364,7 @@ async def handle_message(session_id: str, message: Dict[str, Any]):
                 execute_on_client = result.get("execute_on_client", False)
                 action = result.get("action")
                 url = result.get("url")
+                metadata = result.get("metadata")
 
                 # Log the result
                 logger.info(
@@ -378,9 +387,11 @@ async def handle_message(session_id: str, message: Dict[str, Any]):
                 # Add execution instructions if present
                 if execute_on_client and url:
                     response_data["execute"] = {
-                        "action": action,
                         "url": url,
                     }
+                    response_data["action"] = action
+                    if metadata:
+                        response_data["metadata"] = metadata
 
                 await manager.send_message(session_id, response_data)
             else:
@@ -429,6 +440,205 @@ async def handle_message(session_id: str, message: Dict[str, Any]):
             "timestamp": datetime.utcnow().isoformat(),
         },
     )
+
+
+async def handle_voice_input(session_id: str, message: Dict[str, Any]):
+    """
+    Handle voice input with audio data.
+
+    Flow: voice_input → STT → orchestrator → TTS → response
+
+    Args:
+        session_id: WebSocket session ID
+        message: Message containing 'audio' field (base64 encoded)
+    """
+    import base64
+    import httpx
+
+    audio_base64 = message.get("audio", "")
+
+    if not audio_base64:
+        await manager.send_message(
+            session_id,
+            {
+                "type": "error",
+                "error": "No audio data provided",
+                "timestamp": datetime.utcnow().isoformat(),
+            },
+        )
+        return
+
+    # Send processing status
+    await manager.send_message(
+        session_id,
+        {
+            "type": "status",
+            "status": "processing",
+            "step": "transcribing",
+            "timestamp": datetime.utcnow().isoformat(),
+        },
+    )
+
+    try:
+        # Decode audio
+        audio_bytes = base64.b64decode(audio_base64)
+
+        # Call STT service to transcribe
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            # Send audio to STT service
+            files = {"audio": ("audio.wav", audio_bytes, "audio/wav")}
+            stt_response = await client.post(
+                f"{settings.STT_SERVICE_URL}/transcribe",
+                files=files,
+                data={"language": "en-US"},
+            )
+
+            if stt_response.status_code != 200:
+                raise Exception(f"STT service error: {stt_response.status_code}")
+
+            stt_result = stt_response.json()
+            transcribed_text = stt_result.get("text", "")
+
+            if not transcribed_text:
+                await manager.send_message(
+                    session_id,
+                    {
+                        "type": "error",
+                        "error": "Could not transcribe audio",
+                        "timestamp": datetime.utcnow().isoformat(),
+                    },
+                )
+                return
+
+            # Send transcription back to client
+            await manager.send_message(
+                session_id,
+                {
+                    "type": "transcription",
+                    "text": transcribed_text,
+                    "timestamp": datetime.utcnow().isoformat(),
+                },
+            )
+
+            # Now process the transcribed text via orchestrator
+            await manager.send_message(
+                session_id,
+                {
+                    "type": "status",
+                    "status": "processing",
+                    "step": "understanding",
+                    "timestamp": datetime.utcnow().isoformat(),
+                },
+            )
+
+            orchestrator_response = await client.post(
+                f"{settings.ORCHESTRATOR_URL}/process-intelligent",
+                json={
+                    "text": transcribed_text,
+                    "user_id": session_id,
+                },
+            )
+
+            if orchestrator_response.status_code == 200:
+                result = orchestrator_response.json()
+                response_text = result.get("response", "I processed your request.")
+                intent = result.get("real_intent") or result.get("intent")
+                execute_on_client = result.get("execute_on_client", False)
+                action = result.get("action")
+                url = result.get("url")
+                metadata = result.get("metadata")
+
+                # Send response
+                response_data = {
+                    "type": "response",
+                    "text": response_text,
+                    "intent": intent,
+                    "timestamp": datetime.utcnow().isoformat(),
+                }
+
+                # Add execution instructions if present
+                if execute_on_client and url:
+                    response_data["execute"] = {"url": url}
+                    response_data["action"] = action
+                    if metadata:
+                        response_data["metadata"] = metadata
+
+                await manager.send_message(session_id, response_data)
+
+                # Generate TTS and stream back
+                await manager.send_message(
+                    session_id,
+                    {
+                        "type": "status",
+                        "status": "speaking",
+                        "timestamp": datetime.utcnow().isoformat(),
+                    },
+                )
+
+                tts_response = await client.post(
+                    f"{settings.TTS_SERVICE_URL}/synthesize",
+                    json={
+                        "text": response_text,
+                        "voice": "en-US-Standard-A",
+                    },
+                )
+
+                if tts_response.status_code == 200:
+                    tts_result = tts_response.json()
+                    audio_data = tts_result.get("audio", "")
+
+                    # Stream audio back (could be chunked for real streaming)
+                    await manager.send_message(
+                        session_id,
+                        {
+                            "type": "tts_audio",
+                            "audio": audio_data,
+                            "format": "mp3",
+                            "timestamp": datetime.utcnow().isoformat(),
+                        },
+                    )
+            else:
+                await manager.send_message(
+                    session_id,
+                    {
+                        "type": "error",
+                        "error": "Failed to process command",
+                        "timestamp": datetime.utcnow().isoformat(),
+                    },
+                )
+
+    except Exception as e:
+        logger.error(f"Error processing voice input: {e}", exc_info=True)
+        await manager.send_message(
+            session_id,
+            {
+                "type": "error",
+                "error": str(e),
+                "timestamp": datetime.utcnow().isoformat(),
+            },
+        )
+
+    # Send completion
+    await manager.send_message(
+        session_id,
+        {
+            "type": "status",
+            "status": "complete",
+            "timestamp": datetime.utcnow().isoformat(),
+        },
+    )
+
+
+async def handle_text_input(session_id: str, message: Dict[str, Any]):
+    """
+    Handle direct text input (bypasses STT).
+
+    Args:
+        session_id: WebSocket session ID
+        message: Message containing 'text' field
+    """
+    # Reuse handle_message logic
+    await handle_message(session_id, message)
 
 
 async def handle_stt_stream(session_id: str, message: Dict[str, Any]):

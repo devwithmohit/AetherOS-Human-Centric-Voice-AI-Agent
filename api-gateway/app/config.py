@@ -33,6 +33,8 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3000",
         "http://127.0.0.1:3001",
         "http://127.0.0.1:5173",
+        "app://.",  # Electron production builds
+        "app://*",  # Electron app protocol (all paths)
     ]
 
     # JWT Authentication
@@ -54,16 +56,28 @@ class Settings(BaseSettings):
     CIRCUIT_BREAKER_RECOVERY_TIMEOUT: int = 60
     CIRCUIT_BREAKER_EXPECTED_EXCEPTION: type = Exception
 
-    # gRPC Service Endpoints
-    VOICE_STT_GRPC_URL: str = "localhost:50051"  # M2 - Speech-to-Text
-    VOICE_TTS_GRPC_URL: str = "localhost:50052"  # M3 - Text-to-Speech
-    INTENT_GRPC_URL: str = "localhost:50053"  # M4 - Intent Recognition
-    PLANNER_GRPC_URL: str = "localhost:50054"  # M5 - Action Planner
-    SAFETY_GRPC_URL: str = "localhost:50055"  # M6 - Safety Validator
-    BROWSER_GRPC_URL: str = "localhost:50056"  # M7 - Browser Executor
-    OS_GRPC_URL: str = "localhost:50057"  # M8 - OS Executor
-    SEARCH_GRPC_URL: str = "localhost:50058"  # M9 - Search Executor
-    MEMORY_GRPC_URL: str = "localhost:50059"  # M10 - Memory Manager
+    # gRPC Service Endpoints (DEPRECATED — services use HTTP, not gRPC)
+    VOICE_STT_GRPC_URL: str = "localhost:50051"  # M2 - Speech-to-Text (unused)
+    VOICE_TTS_GRPC_URL: str = "localhost:50052"  # M3 - Text-to-Speech (unused)
+    INTENT_GRPC_URL: str = "localhost:50053"  # M4 - Intent Recognition (unused)
+    PLANNER_GRPC_URL: str = "localhost:50054"  # M5 - Action Planner (unused)
+    SAFETY_GRPC_URL: str = "localhost:50055"  # M6 - Safety Validator (unused)
+    BROWSER_GRPC_URL: str = "localhost:50056"  # M7 - Browser Executor (unused)
+    OS_GRPC_URL: str = "localhost:50057"  # M8 - OS Executor (unused)
+    SEARCH_GRPC_URL: str = "localhost:50058"  # M9 - Search Executor (unused)
+    MEMORY_GRPC_URL: str = "localhost:50059"  # M10 - Memory Manager (unused)
+
+    # HTTP Service URLs (active — used by websocket.py and health.py)
+    ORCHESTRATOR_URL: str = "http://orchestrator:8001"
+    STT_SERVICE_URL: str = "http://stt-service:8002"
+    TTS_SERVICE_URL: str = "http://tts-service:8003"
+    LLM_SERVICE_URL: str = "http://llm-service:8004"
+    TOOL_REGISTRY_URL: str = "http://tool-registry:8005"
+    INTENT_CLASSIFIER_URL: str = "http://intent-classifier:8006"
+    FUNCTION_EXECUTOR_URL: str = "http://function-executor:8007"
+    CONTEXT_MANAGER_URL: str = "http://context-manager:8008"
+    PROMPT_BUILDER_URL: str = "http://prompt-builder:8009"
+    MEMORY_SERVICE_URL: str = "http://memory-service:8010"
 
     # gRPC Client Settings
     GRPC_MAX_RETRIES: int = 3

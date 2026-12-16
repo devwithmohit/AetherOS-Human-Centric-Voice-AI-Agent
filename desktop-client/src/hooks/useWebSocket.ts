@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { wsService } from '@services/websocket';
 
-export const useWebSocket = (url: string) => {
+export const useWebSocket = (url?: string) => {
   const [isConnected, setIsConnected] = useState(false);
 
   useEffect(() => {
     // Connect to WebSocket
-    wsService.connect(url).catch((error) => {
+    // Don't pass URL - let wsService.getWebSocketUrl() handle conversion
+    wsService.connect().catch((error) => {
       console.error('Failed to connect to WebSocket:', error);
     });
 

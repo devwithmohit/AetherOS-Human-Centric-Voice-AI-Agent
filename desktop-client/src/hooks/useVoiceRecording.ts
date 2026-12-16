@@ -10,6 +10,7 @@ const MIN_RECORDING_DURATION = 500; // Minimum 500ms recording
 
 export const useVoiceRecording = () => {
   const [isRecording, setIsRecording] = useState(false);
+  const isRecordingRef = useRef(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -111,13 +112,14 @@ export const useVoiceRecording = () => {
 
       mediaRecorder.start();
       setIsRecording(true);
+      isRecordingRef.current = true;
       setStatus('listening');
       recordingStartRef.current = Date.now();
       silenceStartRef.current = null;
 
       // Start audio level monitoring with VAD
       const updateAudioLevel = () => {
-        if (!analyserRef.current) return;
+        if (!analyserRef.current || !isRecordingRef.current) return;
 
         const dataArray = new Uint8Array(analyserRef.current.frequencyBinCount);
         analyserRef.current.getByteFrequencyData(dataArray);
@@ -150,7 +152,7 @@ export const useVoiceRecording = () => {
           silenceStartRef.current = null;
         }
 
-        if (isRecording) {
+        if (isRecordingRef.current) {
           animationFrameRef.current = requestAnimationFrame(updateAudioLevel);
         }
       };
@@ -164,13 +166,14 @@ export const useVoiceRecording = () => {
       });
       setStatus('idle');
     }
-  }, [isRecording, setStatus, setMicLevel, addMessage]);
+  }, [setStatus, setMicLevel, addMessage]);
 
   const stopRecording = useCallback(() => {
     if (mediaRecorderRef.current && isRecording) {
       console.log('Stopping recording...');
       mediaRecorderRef.current.stop();
       setIsRecording(false);
+      isRecordingRef.current = false;
 
       if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current);

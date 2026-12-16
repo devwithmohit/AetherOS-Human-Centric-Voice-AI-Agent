@@ -1,5 +1,22 @@
 services:
   # ============================================
+  # Redis (Shared dependency for rate limiting & caching)
+  # ============================================
+  redis:
+    image: redis:7-alpine
+    container_name: aether-redis
+    ports:
+      - "6379:6379"
+    networks:
+      - aether-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ============================================
   # M10: Memory Service (Start First - No Dependencies)
   # ============================================
   memory-service:
@@ -15,12 +32,15 @@ services:
       - MEMORY_STORAGE_PATH=/data/memory
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - DATABASE_URL=sqlite+aiosqlite:////app/data/aetheros.db
-      - REDIS_URL=redis://localhost:6379
+      - REDIS_URL=redis://redis:6379
       - CHROMA_PERSIST_DIRECTORY=/data/memory/chroma
     volumes:
       - memory-data:/data/memory
     networks:
       - aether-network
+    depends_on:
+      redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8010/health"]
       interval: 10s
@@ -77,8 +97,6 @@ services:
       - LOG_LEVEL=${LOG_LEVEL:-info}
     volumes:
       - whisper-models:/root/.cache/whisper
-      - ./stt-processor:/app
-      - /app/target
     networks:
       - aether-network
     healthcheck:

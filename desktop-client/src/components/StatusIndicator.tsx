@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'framer-motion';
-import { useAppStore, AppStatus } from '@store/appStore';
+import { useAppStore } from '@store/appStore';
 
 export const StatusIndicator: React.FC = () => {
   const status = useAppStore((state) => state.status);

@@ -31,7 +31,7 @@ export const VoiceVisualizer: React.FC<VoiceVisualizerProps> = ({
 
       if (isRecording) {
         // Update bars with smooth animation
-        barsRef.current = barsRef.current.map((bar, i) => {
+        barsRef.current = barsRef.current.map((bar) => {
           const target = audioLevel * (0.5 + Math.random() * 0.5);
           return bar + (target - bar) * 0.2;
         });
