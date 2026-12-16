@@ -26,6 +26,8 @@ __pycache__/
 *$py.class
 *.so
 .Python
+.venv/
+brain-server/.venv/
 venv/
 env/
 ENV/
